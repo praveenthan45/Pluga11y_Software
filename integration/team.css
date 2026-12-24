@@ -68,9 +68,10 @@ input:focus-visible,summary:focus-visible,textarea:focus-visible,a:focus-visible
 .team-summary-card>ul li{margin:0 0 12px;line-height:1.55}
 .team-summary-card>ul li:last-child{margin-bottom:0}
 .team-summary-card>p{margin:15px 0 0;color:var(--ae-muted,#14253D)}
-@media(max-width:540px){.team-summary-card{left:10px;top:auto;bottom:80px;transform:none;width:min(360px,calc(100vw - 20px));max-height:45dvh;padding:15px}}
+@media(max-width:860px){.team-summary-card{left:12px;top:auto;bottom:80px;transform:none;width:min(360px,calc(100vw - 24px));max-height:45dvh;padding:15px}}
+@media(max-width:540px){.team-summary-card{left:10px;bottom:84px;width:min(360px,calc(100vw - 20px));max-height:44dvh;padding:14px}}
 .panel,.launcher,.skip,.hint{pointer-events:auto}
-.guide{position:fixed;left:0;right:0;top:var(--guide-y,50vh);height:var(--guide-height,8px);transform:translateY(-50%);background:#155EEF28;border-block:2px solid #155EEF;pointer-events:none;z-index:2147483630}
+.guide{position:fixed;left:var(--guide-x,50vw);top:var(--guide-y,50vh);width:min(400px,calc(100vw - 24px));height:var(--guide-height,4px);transform:translate(-50%,-50%);background:var(--ae-primary);border:0;pointer-events:none;z-index:2147483630}
 .mask{position:fixed;left:0;right:0;background:#14253D9c;pointer-events:none;z-index:2147483620}
 .mask-top{top:0;height:max(0px,calc(var(--mask-y,50vh) - var(--mask-height,120px)/2))}
 .mask-bottom{top:calc(var(--mask-y,50vh) + var(--mask-height,120px)/2);bottom:0}
@@ -82,7 +83,7 @@ input:focus-visible,summary:focus-visible,textarea:focus-visible,a:focus-visible
 .reading-size-controls button{width:35px;min-height:35px;border:0;border-radius:0;background:transparent;color:#155EEF}
 .team-progress{position:fixed;top:0;left:0;height:4px;background:#155EEF;pointer-events:none;z-index:2147483630}
 .team-progress-label{position:fixed;bottom:20px;left:15px;background:#0B3970;color:#FFFFFF;padding:5px 10px;border-radius:10px;font-size:12px;z-index:2147483630;pointer-events:none}
-.team-toast{position:fixed;bottom:100px;left:15px;max-width:min(400px,80vw);background:#0B3970;color:#FFFFFF;border-radius:10px;padding:15px;font-size:13px;z-index:2147483635;pointer-events:none}
+.team-toast{position:fixed;bottom:100px;left:15px;max-width:min(400px,calc(100vw - 95px));background:#0B3970;color:#FFFFFF;border-radius:10px;padding:15px;font-size:13px;z-index:2147483635;pointer-events:none;overflow-wrap:anywhere}
 .team-step{position:fixed;bottom:65px;left:15px;width:min(450px,calc(100vw - 30px));height:70px;background:#FFFFFF;color:#14253D;border:1px solid #155EEF;border-radius:10px;padding:10px;font-size:13px;z-index:2147483630;pointer-events:auto;display:grid;grid-template-columns:45px minmax(0,1fr) 45px;align-items:center;gap:10px;box-sizing:border-box}
 .team-step>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .team-step button{min-height:35px;border:1px solid #0B3970;border-radius:5px;background:#F8FAFC;color:#14253D;padding:5px 10px;font:inherit}

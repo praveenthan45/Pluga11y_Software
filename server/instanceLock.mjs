@@ -8,7 +8,7 @@ import path from 'node:path';
 const execute = promisify(execFile);
 
 async function isReusedWindowsProcess(pid, filename) {
-  if (process.platform !== 'win32') return false;
+  if (process.platform !== 'win32' || !Number.isSafeInteger(pid) || pid <= 0 || !/^\d+$/.test(String(pid))) return false;
   try {
     const lock = await stat(filename);
     const { stdout } = await execute('powershell.exe', [

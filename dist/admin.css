@@ -231,7 +231,7 @@ body[data-admin-view] .brand > .ae-wordmark { grid-column: 2; grid-row: 1; justi
 body[data-admin-view] .brand-tag {
   grid-column: 2; grid-row: 2; justify-self: start; margin: 0; border: 0;
   background: var(--site-soft); color: var(--site-accent); font-size: 9px; font-weight: 700;
-  letter-spacing: .3px; padding: 4px 10px; border-radius: 9px;
+  letter-spacing: .3px; line-height: 1.3; padding: 4px 10px; border-radius: 9px;
 }
 body[data-admin-view="overview"] .stats article:nth-child(4) .overview-stat-icon {
   background: url('/accessibility-badge.png?v=20261106-compact') center / contain no-repeat;

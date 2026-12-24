@@ -8,7 +8,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   spacingPreset: 'default', letterSpacing: 0, wordSpacing: 0, lineHeight: 1.5, paragraphSpacing: 0,
   customSpacingOverrides: Object.freeze([]),
   magnifier: false, zoomLevel: 1.5, highlightLinks: false, dyslexiaFont: false,
-  readingGuide: false, guideHeight: 8, readingMask: false, maskHeight: 120,
+  readingGuide: false, guideHeight: 4, readingMask: false, maskHeight: 120,
 });
 
 export const SPACING_PRESETS = Object.freeze({

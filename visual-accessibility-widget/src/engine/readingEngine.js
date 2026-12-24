@@ -89,6 +89,9 @@ export function createReadingEngine({ shadow, root, update }) {
 
   function render() {
     frame = 0;
+    const guideWidth = Math.max(0, Math.min(400, window.innerWidth - 24));
+    const guideX = Math.max(12 + guideWidth / 2, Math.min(x, window.innerWidth - 12 - guideWidth / 2));
+    shadow.host.style.setProperty('--guide-x', `${guideX}px`);
     shadow.host.style.setProperty('--guide-y', `${Math.max(0, Math.min(window.innerHeight, y))}px`);
     const maskHeight = Math.min(window.innerHeight, settings?.maskHeight || 120);
     const maskY = Math.max(maskHeight / 2, Math.min(y, window.innerHeight - maskHeight / 2));
@@ -137,7 +140,6 @@ export function createReadingEngine({ shadow, root, update }) {
       masks.forEach(mask => { mask.hidden = !next.readingMask; });
       magnifier.hidden = !next.magnifier || !target;
       dismiss.hidden = !next.readingMask;
-      sizeControls.forEach(group => { group.hidden = !next.readingGuide && !next.readingMask; });
       shadow.querySelectorAll('[data-reading-key]').forEach(button => {
         const key = button.dataset.readingKey;
         button.hidden = !next[button.dataset.readingFeature];
@@ -145,6 +147,7 @@ export function createReadingEngine({ shadow, root, update }) {
         const value = next[key];
         button.disabled = Number(button.dataset.readingStep) < 0 ? value <= min : value >= max;
       });
+      sizeControls.forEach(group => { group.hidden = !Array.from(group.querySelectorAll('button')).some(button => !button.hidden); });
       shadow.host.style.setProperty('--guide-height', `${next.guideHeight}px`);
       shadow.host.style.setProperty('--mask-height', `${next.maskHeight}px`);
       shadow.host.style.setProperty('--zoom', String(next.zoomLevel * next.fontScale));

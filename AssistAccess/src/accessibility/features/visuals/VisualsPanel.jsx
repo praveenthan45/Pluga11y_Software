@@ -1,11 +1,8 @@
 import React, { useId, useState } from 'react';
 
 import { useForcedColors } from '../../core/a11y/mediaQueries.js';
-import { VISUAL_RANGES } from '../../core/settingsSchema.js';
 import { useA11ySettings } from '../../core/SettingsContext.jsx';
-import { formatMessage } from '../../strings.js';
 import { createStorage } from '../../core/storage.js';
-import SliderControl from '../../ui/SliderControl.jsx';
 import Switch from '../../ui/Switch.jsx';
 import { matchPresetId, VISUAL_PRESETS } from './presets.js';
 
@@ -29,8 +26,6 @@ export default function VisualsPanel({compact=false}) {
 
   const presetGroupName = useId();
   const presetHintId = useId();
-  const targetId = useId();
-  const targetHintId = useId();
 
   const [presetStorage]=useState(()=>createStorage(config.storage).adapter);
   const presetKey=`${config.storageKeyPrefix}.visual-preset`;
@@ -40,12 +35,6 @@ export default function VisualsPanel({compact=false}) {
     setPreferredPreset(id);
     if(id)presetStorage.write(presetKey,id);else presetStorage.remove(presetKey);
   };
-  const adjust=values=>{rememberPreset(null);actions.setVisualValues(values);};
-  const targetLocked = config.visualTarget !== 'auto';
-
-  const percent = (value) => `${value}%`;
-  const percentText = (value) => formatMessage(copy.percentValue, { value });
-
   return (
     <div className={`a11ytb-feature${compact ? ' controls-compact' : ''}`}>
       <Switch
@@ -84,65 +73,6 @@ export default function VisualsPanel({compact=false}) {
           {copy.presetCustom}
         </p>
       ) : null}
-
-      <SliderControl
-        label={copy.brightnessLabel}
-        hint={compact ? undefined : copy.sliderHint}
-        value={visual.brightness}
-        min={VISUAL_RANGES.brightness.min}
-        max={VISUAL_RANGES.brightness.max}
-        step={VISUAL_RANGES.brightness.step}
-        onChange={(value) => adjust({ brightness: value })}
-        formatValue={percent}
-        formatValueText={percentText}
-      />
-
-      <SliderControl
-        label={copy.contrastLabel}
-        hint={compact ? undefined : copy.sliderHint}
-        value={visual.contrast}
-        min={VISUAL_RANGES.contrast.min}
-        max={VISUAL_RANGES.contrast.max}
-        step={VISUAL_RANGES.contrast.step}
-        onChange={(value) => adjust({ contrast: value })}
-        formatValue={percent}
-        formatValueText={percentText}
-      />
-
-      <SliderControl
-        label={copy.saturationLabel}
-        hint={compact ? undefined : copy.sliderHint}
-        value={visual.saturation}
-        min={VISUAL_RANGES.saturation.min}
-        max={VISUAL_RANGES.saturation.max}
-        step={VISUAL_RANGES.saturation.step}
-        onChange={(value) => adjust({ saturation: value })}
-        formatValue={percent}
-        formatValueText={percentText}
-      />
-
-      <p className="a11ytb-hint">{copy.boundsHint}</p>
-
-      <div className="a11ytb-field">
-        <label className="a11ytb-field__label" htmlFor={targetId}>
-          {copy.targetLabel}
-        </label>
-        <select
-          className="a11ytb-select"
-          id={targetId}
-          value={visual.target}
-          disabled={targetLocked}
-          aria-describedby={targetHintId}
-          onChange={(event) => actions.setVisualTarget(event.target.value)}
-        >
-          <option value="document">{copy.targetDocument}</option>
-          <option value="contentRoot">{copy.targetContentRoot}</option>
-        </select>
-        <p className="a11ytb-hint" id={targetHintId}>
-          {visual.target === 'contentRoot' ? copy.targetHintContentRoot : copy.targetHintDocument}
-          {targetLocked ? ` ${copy.targetLocked}` : ''}
-        </p>
-      </div>
 
       <div className="a11ytb-button-row">
         <button type="button" className="a11ytb-button" onClick={()=>{rememberPreset(null);actions.resetVisual();}}>

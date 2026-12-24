@@ -21,5 +21,13 @@ test('magnifier keeps paragraph flow, bounds passages, and ignores logos and ima
  hover('long');assert.ok(preview.textContent.startsWith('word0 word1'));assert.ok(preview.textContent.length<100);assert.ok(preview.scrollHeight<=preview.clientHeight);
  hover('logo');assert.equal(shadow.querySelector('.magnifier').hidden,true);
  hover('image');assert.equal(shadow.querySelector('.magnifier').hidden,true);
+ engine.apply({readingGuide:true,maskHeight:120,zoomLevel:1.5,fontScale:1,guideHeight:4});
+ w.document.getElementById('copy').dispatchEvent(new w.MouseEvent('pointermove',{bubbles:true,clientX:500,clientY:350}));render();
+ assert.equal(shadow.host.style.getPropertyValue('--guide-x'),'500px');
+ assert.equal(shadow.host.style.getPropertyValue('--guide-y'),'350px');
+ assert.equal(shadow.host.style.getPropertyValue('--guide-height'),'4px');
+ assert.equal(shadow.querySelector('.guide').hidden,false);
+ w.document.getElementById('copy').dispatchEvent(new w.MouseEvent('pointermove',{bubbles:true,clientX:1,clientY:50}));render();
+ assert.equal(shadow.host.style.getPropertyValue('--guide-x'),'212px','short guide stays inside the left edge');
  engine.destroy();dom.window.close();
 });

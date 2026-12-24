@@ -38,37 +38,53 @@ import AdditionalSettings from './AdditionalSettings.jsx';
 import { additionalCards, DEFAULT_ADDITIONAL, normalizeAdditional, additionalActive, effectiveVisualSettings } from './additionalPreferences.js';
 import { createCognitiveReading } from './cognitiveReading.js';
 import { createWidgetAppearance } from './widgetAppearance.js';
+import {
+  detectContext, normalizeContext, isDocumentContext, storageKeysFor,
+  DOCUMENT_CATEGORIES, DOCUMENT_SETTINGS, isSettingAllowed,
+  sanitizeAssistPatchForContext, canAccessDocumentRoot, segmentAndSummarize,
+} from './contextAdapter.js';
 
 const base = window.AccessEase;
 let settingsLayout;
-const storageKey = 'accessease.team.preferences.v2';
-const assistStorageKey = 'accessease.team.assist.v2.settings';
+let activeContext = detectContext();
+let currentKeys = storageKeysFor(activeContext);
 const activationMigrationKey = 'accessease.team.activation-defaults.v1';
-function initializeInactiveAssistDefaults() {
+function initializeInactiveAssistDefaults(keys = currentKeys) {
   try {
-    const stored = localStorage.getItem(assistStorageKey);
-    if (stored && localStorage.getItem(activationMigrationKey)) return;
+    const stored = localStorage.getItem(keys.assistSettings);
+    const migKey = activeContext === 'website' ? activationMigrationKey : `${keys.assistPrefix}.activation-defaults.v1`;
+    if (stored && localStorage.getItem(migKey)) return;
     let saved;
     try { saved = JSON.parse(stored || '{}'); } catch { saved = {}; }
     const settings = saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {};
     settings.reader = {...settings.reader, auditEnabled:false};
     settings.forms = {...settings.forms, passwordToggle:false};
-    localStorage.setItem(assistStorageKey, JSON.stringify(settings));
-    localStorage.setItem(activationMigrationKey, '1');
+    localStorage.setItem(keys.assistSettings, JSON.stringify(settings));
+    localStorage.setItem(migKey, '1');
   } catch { /* If storage is blocked, keep the provider's normal fallback. */ }
 }
-initializeInactiveAssistDefaults();
+initializeInactiveAssistDefaults(currentKeys);
 const toolsDefault = Object.freeze({ audioTranscripts:false, summary:false, progress:false, distraction:false, steps:false, notifications:false, liveCaptions:false, simplifiedNav:false, 'alt-text':false });
 const defaultNavin = createDefaultSettings();
 let visual = { ...DEFAULT_SETTINGS }, tools = { ...toolsDefault }, additional = { ...DEFAULT_ADDITIONAL }, navin = null, visualEngine, readingEngine, cognitiveReadingEngine, widgetAppearance, ui;
-try {
-  const saved = JSON.parse(localStorage.getItem(storageKey) || '{}');
-  visual = normalizeSettings(saved.visual);
-  additional = normalizeAdditional(saved.additional);
-  // Drop retired or invalid preference keys without changing other saved groups.
-  if(saved.additional && JSON.stringify(saved.additional)!==JSON.stringify(additional))localStorage.setItem(storageKey,JSON.stringify({...saved,additional}));
-  for (const key of Object.keys(tools)) if (typeof saved.tools?.[key] === 'boolean') tools[key] = saved.tools[key];
-} catch { /* Keep defaults when storage is unavailable or invalid. */ }
+function loadContextState(context = activeContext) {
+  const keys = storageKeysFor(context);
+  let nextVisual = { ...DEFAULT_SETTINGS }, nextTools = { ...toolsDefault }, nextAdditional = { ...DEFAULT_ADDITIONAL };
+  try {
+    const saved = JSON.parse(localStorage.getItem(keys.team) || '{}');
+    nextVisual = normalizeSettings(saved.visual);
+    nextAdditional = normalizeAdditional(saved.additional);
+    if(saved.additional && JSON.stringify(saved.additional)!==JSON.stringify(nextAdditional))localStorage.setItem(keys.team,JSON.stringify({...saved,additional:nextAdditional}));
+    for (const key of Object.keys(nextTools)) {
+      if (typeof saved.tools?.[key] === 'boolean' && isSettingAllowed(key, context)) nextTools[key] = saved.tools[key];
+    }
+  } catch { /* Keep defaults when storage is unavailable or invalid. */ }
+  return { visual: nextVisual, tools: nextTools, additional: nextAdditional };
+}
+{
+  const loaded = loadContextState(activeContext);
+  visual = loaded.visual; tools = loaded.tools; additional = loaded.additional;
+}
 
 const visualCards = [
   ['fontScale','Text Size','Aa'], ['contrast','High Contrast Mode','◐'], ['dark','Dark Mode','☾'],
@@ -84,13 +100,16 @@ const navinFeatures = a11yFeatures.filter(feature => !['reset','preferences','pr
 const motionCards = [['reduce-motion','Reduce Motion'],['pause-animations','Pause Animations'],['pause-auto-media','Stop Auto-Playing Media'],['flashing','Flashing Content Protection']];
 
 function persist() {
-  try { localStorage.setItem(storageKey, JSON.stringify({visual,tools,additional})); } catch { /* Session-only preferences. */ }
+  try { localStorage.setItem(currentKeys.team, JSON.stringify({visual,tools,additional})); } catch { /* Session-only preferences. */ }
 }
 function changedVisual(id) {
   return ['contrast','dark','light'].includes(id) ? visual.theme === id : JSON.stringify(visual[id]) !== JSON.stringify(DEFAULT_SETTINGS[id]);
 }
 function navinActiveCount() {
-  return navinFeatures.filter(feature=>feature.id!=='flashing'&&navinAdjusted(feature.id)).length + motionCards.filter(([id])=>motionAdjusted(id)).length;
+  const docsMode = isDocumentContext(activeContext);
+  const featureCount = navinFeatures.filter(feature=>feature.id!=='flashing'&&isSettingAllowed(feature.id,activeContext)&&navinAdjusted(feature.id)).length;
+  const motionCount = docsMode ? 0 : motionCards.filter(([id])=>motionAdjusted(id)).length;
+  return featureCount + motionCount;
 }
 function motionAdjusted(id) {
   if(!navin)return false;
@@ -111,11 +130,22 @@ function navinAdjusted(id) {
 function snapshot() {
   return {base:base.getSettings(),visual:{...visual},tools:{...tools},additional:{...additional},assist:navin ? snapshotSettingsPatch(navin.settings) : {}};
 }
+function updateEpubFormatting(settings,baseSettings) {
+  const reader=activeContext==='epub'&&document.getElementById('reader-content');
+  if(!reader)return;
+  // Formatting applies to the mounted pages. Let each page scroll if the
+  // changed text needs extra space, without asking the reader to paginate.
+  const canOverflow=settings.fontScale!==1||settings.dyslexiaFont||settings.spacingPreset!=='default'||
+    additional.cognitiveReading||baseSettings.align!=='original'||baseSettings.simple||baseSettings.targets;
+  reader.classList.toggle('epub-formatted',Boolean(canOverflow));
+}
 function applyVisualSettings() {
   const effective=effectiveVisualSettings(visual,additional);
+  const baseSettings=base.getSettings();
+  updateEpubFormatting(effective,baseSettings);
   visualEngine.apply(effective);readingEngine.apply(effective);
   cognitiveReadingEngine?.apply(additional.cognitiveReading);
-  widgetAppearance?.apply(effective,base.getSettings());
+  widgetAppearance?.apply(effective,baseSettings);
 }
 function changeAdditional(patch) {
   additional=normalizeAdditional({...additional,...patch});applyVisualSettings();persist();ui?.();base.refresh();base.status('Accessibility settings updated.');
@@ -150,8 +180,9 @@ function restoreSnapshot(settings) {
   base.setSettings(settings.base||{});
   visual=normalizeSettings(settings.visual);
   tools={...toolsDefault};
-  for(const key of Object.keys(tools)) if(typeof settings.tools?.[key]==='boolean')tools[key]=settings.tools[key];
-  navin?.actions.applyProfile({id:'custom',label:'Imported preferences',patch:settings.assist||{}});
+  for(const key of Object.keys(tools)) if(typeof settings.tools?.[key]==='boolean'&&isSettingAllowed(key,activeContext))tools[key]=settings.tools[key];
+  const assistPatch=sanitizeAssistPatchForContext(settings.assist||{},activeContext);
+  navin?.actions.applyProfile({id:'custom',label:'Imported preferences',patch:assistPatch});
   changeVisual(visual,'Preferences applied.');
 }
 
@@ -225,7 +256,9 @@ function ReadingOverlays() {
   return createPortal(<><div className="guide" hidden/><div className="mask mask-top" hidden/><div className="mask mask-bottom" hidden/>
     <section className="magnifier" aria-label="Magnified text" hidden><p className="magnifier-text"/></section>
     <button className="overlay-close" hidden>Dismiss reading mask</button>
-    {['left','right'].map(side=><div key={side} className={`reading-size-controls reading-size-${side}`} hidden>{[['guideHeight','readingGuide'],['maskHeight','readingMask']].map(([key,feature])=><button key={key} data-reading-key={key} data-reading-feature={feature} data-reading-step={side==='left'?-1:1} aria-label={`${side==='left'?'Decrease':'Increase'} ${feature==='readingGuide'?'reading guide':'reading mask'} size`} onClick={()=>changeVisual({[key]:visual[key]+(side==='left'?-1:1)*(key==='guideHeight'?2:10)})}>{side==='left'?'−':'+'}</button>)}</div>)}
+    {['left','right'].map(side=><div key={side} className={`reading-size-controls reading-size-${side}`} hidden>
+      <button data-reading-key="maskHeight" data-reading-feature="readingMask" data-reading-step={side==='left'?-1:1} aria-label={`${side==='left'?'Decrease':'Increase'} reading mask size`} onClick={()=>changeVisual({maskHeight:visual.maskHeight+(side==='left'?-10:10)})}>{side==='left'?'−':'+'}</button>
+    </div>)}
     <div hidden><input data-setting="maskHeight" readOnly/><output data-output="maskHeight"/></div>
   </>, base.root);
 }
@@ -236,25 +269,52 @@ function Tools({refresh}) {
   stepTargets.current=headings;stepIndex.current=step;
   useEffect(()=>{
     if(!tools.summary){setSummary([]);return;}
-    const scope=document.querySelector('main,[role="main"]')||document.body;
+    const scopedSelector=window.AccessEaseConfig?.contentRootSelector;
+    const scope=(typeof scopedSelector==='string'&&scopedSelector.trim()&&document.querySelector(scopedSelector.trim()))||document.querySelector('main,[role="main"]')||document.body;
     const content=[...scope.querySelectorAll('p,blockquote')]
       .filter(el=>!el.closest('aside,nav,footer,form,#audit,#test-guide,[id^="guide-"],[hidden],[aria-hidden="true"],[data-a11ytb-injected],[role="status"],.lab-note,.motion-intro')&&el.getClientRects().length&&!el.querySelector('a,button'))
       .map(el=>el.innerText?.trim()||el.textContent?.trim()||'')
       .filter(text=>! /^(?:compare|enable|start|try|open|use|select|hover|turn|watch|listen|hear|read|click|press|choose|adjust|increase|decrease|answer|submit|check|reset|pause|reduce|go to|follow)\b/i.test(text));
-    setSummary(summarize(content));
+    setSummary(isDocumentContext(activeContext)?segmentAndSummarize(content,summarize):summarize(content));
   },[tools.summary,refresh]);
   useEffect(()=>{
     if(!tools.progress){setProgress(0);return;}
+    const epubPage=activeContext==='epub'?document.getElementById('reader-content'):null;
+    const scrollTarget=epubPage||window;
+    const progressEvent=epubPage?'epubpagechange':'scroll';
     let frame;
-    const measure=()=>{cancelAnimationFrame(frame);frame=requestAnimationFrame(()=>setProgress(Math.round(Math.min(100,Math.max(0,window.scrollY/Math.max(1,document.documentElement.scrollHeight-window.innerHeight)*100)))));};
-    measure();window.addEventListener('scroll',measure,{passive:true});window.addEventListener('resize',measure);
-    return ()=>{cancelAnimationFrame(frame);window.removeEventListener('scroll',measure);window.removeEventListener('resize',measure);};
-  },[tools.progress]);
+    const measure=()=>{
+      cancelAnimationFrame(frame);
+      frame=requestAnimationFrame(()=>{
+        const maxScroll=Math.max(1,document.documentElement.scrollHeight-window.innerHeight);
+        const scrollRatio=Math.min(1,Math.max(0,window.scrollY/maxScroll));
+        let nextPct=Math.round(scrollRatio*100);
+        if(isDocumentContext(activeContext)){
+          try{
+            const readerState=window.Pluga11yReader?.getDocumentState?.();
+            nextPct=0;
+            if(readerState&&readerState.totalSections>0){
+              const fraction=readerState.totalParts>0?(readerState.part+1)/readerState.totalParts:scrollRatio;
+              const docRatio=Math.min(1,Math.max(0,(readerState.index+fraction)/readerState.totalSections));
+              nextPct=Math.round(docRatio*100);
+              window.Pluga11yReader?.saveProgress?.(nextPct,readerState.index);
+            }
+          }catch{/* Fall back to scroll progress. */}
+        }
+        setProgress(nextPct);
+      });
+    };
+    measure();scrollTarget.addEventListener(progressEvent,measure,{passive:true});window.addEventListener('resize',measure);
+    return ()=>{cancelAnimationFrame(frame);scrollTarget.removeEventListener(progressEvent,measure);window.removeEventListener('resize',measure);};
+  },[tools.progress,refresh,activeContext]);
   useEffect(()=>{
     if(!tools.distraction)return;
+    const docsMode=isDocumentContext(activeContext);
+    if(docsMode)document.documentElement.dataset.aeDistractionFree='true';
     const style=document.createElement('style');style.dataset.a11ytbInjected='';
     style.textContent='[data-ae-distraction],[data-ad],.advertisement,.ad-banner,.cookie-banner,aside:not([data-a11ytb-injected]){display:none!important}';
-    document.head.append(style);return()=>style.remove();
+    document.head.append(style);
+    return()=>{style.remove();if(docsMode)delete document.documentElement.dataset.aeDistractionFree;};
   },[tools.distraction]);
   useEffect(()=>{
     if(!tools.steps){setHeadings([]);return;}
@@ -320,34 +380,100 @@ function Tools({refresh}) {
   </>;
 }
 
-function Preferences() {
-  const [message,setMessage]=useState(''), [profileName,setProfileName]=useState(''), [profiles,setProfiles]=useState(()=>{
-    try{const value=JSON.parse(localStorage.getItem('accessease.team.profiles.v2')||'[]');return Array.isArray(value)?value.slice(0,10).filter(item=>typeof item.name==='string'&&item.settings):[];}catch{return [];}
-  });
-  function exportSettings(){const link=document.createElement('a');const url=URL.createObjectURL(new Blob([JSON.stringify({kind:'accessease-preferences',version:2,settings:snapshot()},null,2)],{type:'application/json'}));link.href=url;link.download='pluga11y-preferences.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);setMessage('Preferences exported. No page input values are included.');}
-  async function importSettings(event){const file=event.target.files?.[0];if(!file)return;try{if(file.size>100000)throw new Error('Preferences file must be smaller than 100 KB.');restoreSnapshot(validateImport(JSON.parse(await file.text())));setMessage('Preferences imported for all features.');}catch(error){setMessage(error.message);}event.target.value='';}
-  function builtIn(id){base.reset();if(id==='reading'){changeVisual({...SPACING_PRESETS.comfortable,spacingPreset:'comfortable',dyslexiaFont:true});base.setSettings({focus:true});}if(id==='lowMotion'){navin.actions.applyProfile({id:'reducedMotion',label:'Reduced motion',patch:{motion:{reduceMotion:'on',pauseAnimations:true,pauseAutoMedia:true}}});}if(id==='contrast'){changeVisual({theme:'contrast'});base.setSettings({focus:true,targets:true});}}
-  function saveProfile(){const name=profileName.trim().slice(0,50);if(!name)return;const next=[...profiles.filter(profile=>profile.name!==name),{name,settings:snapshot()}].slice(-10);setProfiles(next);try{localStorage.setItem('accessease.team.profiles.v2',JSON.stringify(next));setMessage('Profile saved.');}catch{setMessage('Profile is available for this visit; browser storage is unavailable.');}setProfileName('');}
+function Preferences({contextKey}) {
+  const readProfiles=()=>{
+    try{const value=JSON.parse(localStorage.getItem(currentKeys.profiles)||'[]');return Array.isArray(value)?value.slice(0,10).filter(item=>typeof item.name==='string'&&item.settings):[];}catch{return [];}
+  };
+  const [message,setMessage]=useState(''), [profileName,setProfileName]=useState(''), [profiles,setProfiles]=useState(readProfiles);
+  useEffect(()=>{setProfiles(readProfiles());setMessage('');},[contextKey]);
+  function exportSettings(){const link=document.createElement('a');const payload={kind:'accessease-preferences',version:2,context:activeContext,settings:snapshot()};const url=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}));link.href=url;link.download=activeContext==='website'?'pluga11y-preferences.json':`pluga11y-${activeContext}-preferences.json`;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);setMessage('Preferences exported. No page input values are included.');}
+  async function importSettings(event){const file=event.target.files?.[0];if(!file)return;try{if(file.size>100000)throw new Error('Preferences file must be smaller than 100 KB.');restoreSnapshot(validateImport(JSON.parse(await file.text())));setMessage(isDocumentContext(activeContext)?`Preferences imported for ${activeContext.toUpperCase()} mode.`:'Preferences imported for all features.');}catch(error){setMessage(error.message);}event.target.value='';}
+  function builtIn(id){base.reset();if(id==='reading'){changeVisual({...SPACING_PRESETS.comfortable,spacingPreset:'comfortable',dyslexiaFont:true});base.setSettings({focus:true});}if(id==='lowMotion'&&!isDocumentContext(activeContext)){navin.actions.applyProfile({id:'reducedMotion',label:'Reduced motion',patch:{motion:{reduceMotion:'on',pauseAnimations:true,pauseAutoMedia:true}}});}if(id==='contrast'){changeVisual({theme:'contrast'});base.setSettings({focus:true,targets:true});}}
+  function saveProfile(){const name=profileName.trim().slice(0,50);if(!name)return;const next=[...profiles.filter(profile=>profile.name!==name),{name,settings:snapshot()}].slice(-10);setProfiles(next);try{localStorage.setItem(currentKeys.profiles,JSON.stringify(next));setMessage('Profile saved.');}catch{setMessage('Profile is available for this visit; browser storage is unavailable.');}setProfileName('');}
+  const builtInProfiles=[['default','Default'],['reading','Comfortable reading'],...(!isDocumentContext(activeContext)?[['lowMotion','Reduced motion']]:[]),['contrast','Enhanced contrast']];
   return <><Card id="preferences" title="Saved Preferences" symbol="⇄"><p className="team-description">Export or import preferences for all four modules together. Microphone and speech playback require a new user action.</p><div className="team-row"><button onClick={exportSettings}>Export preferences</button><label htmlFor="team-import">Import preferences</label><input id="team-import" type="file" accept=".json,application/json" onChange={importSettings}/></div><p role="status">{message}</p></Card>
-    <Card id="profiles" title="Accessibility Profiles" symbol="◉"><div className="team-row">{[['default','Default'],['reading','Comfortable reading'],['lowMotion','Reduced motion'],['contrast','Enhanced contrast']].map(([id,label])=><button key={id} onClick={()=>builtIn(id)}>{label}</button>)}</div><div className="team-row"><label htmlFor="team-profile-name">Save current preferences as</label><input id="team-profile-name" maxLength={50} value={profileName} onChange={event=>setProfileName(event.target.value)}/><button disabled={!profileName.trim()} onClick={saveProfile}>Save profile</button></div>{profiles.map(profile=><button data-panel-original-content style={{margin:5}} key={profile.name} onClick={()=>restoreSnapshot(profile.settings)}>{profile.name}</button>)}</Card></>;
+    <Card id="profiles" title="Accessibility Profiles" symbol="◉"><div className="team-row">{builtInProfiles.map(([id,label])=><button key={id} onClick={()=>builtIn(id)}>{label}</button>)}</div><div className="team-row"><label htmlFor="team-profile-name">Save current preferences as</label><input id="team-profile-name" maxLength={50} value={profileName} onChange={event=>setProfileName(event.target.value)}/><button disabled={!profileName.trim()} onClick={saveProfile}>Save profile</button></div>{profiles.map(profile=><button data-panel-original-content style={{margin:5}} key={profile.name} onClick={()=>restoreSnapshot(profile.settings)}>{profile.name}</button>)}</Card></>;
 }
 
+function updateTotalLabel() {
+  const total=isDocumentContext(activeContext)
+    ?DOCUMENT_SETTINGS.length
+    :(13+visualCards.length+toolCards.length+1+navinFeatures.length+2+3+2+additionalCards.length);
+  base.root.querySelector('.total').textContent=`${total} settings`;
+}
 function UnifiedControls() {
-  useEffect(()=>tools['alt-text']?showImageAltText({host:base.host}):undefined,[tools['alt-text']]);
   const context=useA11ySettings();navin=context;
-  const [revision,setRevision]=useState(0), [refresh,setRefresh]=useState(0);
+  const [revision,setRevision]=useState(0), [refresh,setRefresh]=useState(0), [ctxName,setCtxName]=useState(activeContext);
+  useEffect(()=>{
+    if(!tools['alt-text'])return undefined;
+    const scopedSelector=window.AccessEaseConfig?.contentRootSelector;
+    const contentRoot=(typeof scopedSelector==='string'&&scopedSelector.trim()&&document.querySelector(scopedSelector.trim()))||undefined;
+    return showImageAltText({
+      host:base.host,
+      context:activeContext,
+      contentRoot,
+      onStatus:isDocumentContext(activeContext)?msg=>base.status(msg):undefined,
+      onSummary:isDocumentContext(activeContext)?summary=>{
+        if(!summary.total)base.status('Image alternative text enabled: no images found on this page.');
+        else{
+          const parts=[];
+          if(summary.described)parts.push(`${summary.described} with descriptions`);
+          if(summary.missing)parts.push(`${summary.missing} missing alt text`);
+          if(summary.decorative)parts.push(`${summary.decorative} decorative`);
+          base.status(`Image alternative text enabled: ${parts.join(', ')}.`);
+        }
+      }:undefined,
+    });
+  },[tools['alt-text'],ctxName]);
   ui=()=>setRevision(value=>value+1);
   useEffect(()=>{
-    visualEngine=createContentEngine({root:document.body,host:base.host});
-    readingEngine=createReadingEngine({shadow:base.root,root:document.body,update:changeVisual});
-    cognitiveReadingEngine=createCognitiveReading({root:document.body,host:base.host});
+    const scopedSelector=window.AccessEaseConfig?.contentRootSelector;
+    const contentRoot=(typeof scopedSelector==='string'&&scopedSelector.trim()&&document.querySelector(scopedSelector.trim()))||document.body;
+    if(isDocumentContext(activeContext)&&!canAccessDocumentRoot(contentRoot)){
+      base.status('This document viewer cannot be modified directly. Use an accessible reader preview.');
+    }
+    visualEngine=createContentEngine({root:contentRoot,host:base.host});
+    readingEngine=createReadingEngine({shadow:base.root,root:contentRoot,update:changeVisual});
+    cognitiveReadingEngine=createCognitiveReading({root:contentRoot,host:base.host});
     widgetAppearance=createWidgetAppearance(base);
     applyVisualSettings();
-    base.registerExtension({activeCount:()=>visualCards.filter(([id])=>changedVisual(id)).length+Object.values(tools).filter(Boolean).length+additionalCards.filter(([id])=>additionalActive(additional,id)).length+navinActiveCount(),reset:resetTeam});
-    window.AccessEaseTeam={getSettings:snapshot,setSettings:restoreSnapshot,reset:()=>base.reset(),refresh:()=>setRefresh(value=>value+1)};
+    const countActive=()=>visualCards.filter(([id])=>isSettingAllowed(id,activeContext)&&changedVisual(id)).length+Object.entries(tools).filter(([id,on])=>on&&isSettingAllowed(id,activeContext)).length+additionalCards.filter(([id])=>isSettingAllowed(id,activeContext)&&additionalActive(additional,id)).length+navinActiveCount();
+    base.registerExtension({activeCount:countActive,reset:resetTeam});
+    function switchContext(nextContext){
+      const next=normalizeContext(nextContext);
+      if(next===activeContext)return activeContext;
+      // Persist outgoing context state before switching storage namespaces.
+      persist();
+      try{if(navin)localStorage.setItem(currentKeys.assistSettings,JSON.stringify(snapshotSettingsPatch(navin.settings)));}catch{}
+      try{window.speechSynthesis?.cancel();}catch{}
+      activeContext=next;
+      currentKeys=storageKeysFor(activeContext);
+      initializeInactiveAssistDefaults(currentKeys);
+      const loaded=loadContextState(activeContext);
+      visual=loaded.visual;tools=loaded.tools;additional=loaded.additional;
+      try{
+        const rawAssist=JSON.parse(localStorage.getItem(currentKeys.assistSettings)||'{}');
+        navin?.actions.resetScope('all');
+        navin?.actions.applyProfile({id:'context',label:activeContext,patch:sanitizeAssistPatchForContext(rawAssist,activeContext)});
+      }catch{}
+      base.setContext?.(activeContext);
+      settingsLayout.setAllowed(isDocumentContext(activeContext)?DOCUMENT_CATEGORIES:null,isDocumentContext(activeContext)?DOCUMENT_SETTINGS:null);
+      updateTotalLabel();
+      applyVisualSettings();
+      setCtxName(activeContext);
+      setRefresh(value=>value+1);
+      base.refresh();
+      return activeContext;
+    }
+    window.AccessEaseTeam={getSettings:snapshot,setSettings:restoreSnapshot,reset:()=>base.reset(),refresh:()=>setRefresh(value=>value+1),getContext:()=>activeContext,setContext:switchContext};
     base.host.dataset.teamReady='true';
     base.host.dispatchEvent(new CustomEvent('accessease:ready'));
-    const listen=()=>{widgetAppearance.apply(effectiveVisualSettings(visual,additional),base.getSettings());setRevision(value=>value+1);};
+    const listen=()=>{
+      const effective=effectiveVisualSettings(visual,additional),baseSettings=base.getSettings();
+      updateEpubFormatting(effective,baseSettings);
+      widgetAppearance.apply(effective,baseSettings);
+      setRevision(value=>value+1);
+    };
     base.host.addEventListener('accessease:change',listen);
     return()=>{base.host.removeEventListener('accessease:change',listen);widgetAppearance.destroy();cognitiveReadingEngine.destroy();readingEngine.destroy();visualEngine.destroy();};
   },[]);
@@ -421,7 +547,7 @@ function UnifiedControls() {
     {createPortal(<MotionCards/>,settingsLayout.targetFor('reduce-motion'))}
     {navinFeatures.filter(feature=>feature.id!=='flashing').map(({id,title,Panel})=>{if(id==='alt-text')return <Card key={id} id={id} title={title} active={tools[id]}/>;const Controls=consumerPanels[id]||Panel;return <Card key={id} id={id} title={title} active={navinAdjusted(id)}><Controls compact/></Card>;})}
     <AdditionalSettings settings={additional} onChange={changeAdditional} layout={settingsLayout} base={base}/>
-    <Preferences/><ReadingOverlays/>
+    <Preferences contextKey={ctxName}/><ReadingOverlays/>
   </>;
 }
 
@@ -434,13 +560,12 @@ if(base&&!base.host.dataset.teamReady){
     const brandStyle=document.createElement('style');brandStyle.dataset.a11yeaseBrandStyle='';brandStyle.textContent=brandCss;document.head.append(brandStyle);
   }
   const style=document.createElement('style');style.textContent=getStylesText()+FORM_STYLES+CONFIRM_STYLES+css+themeCss+categorizedCss+languageCss+widgetThemeCss+brandCss;base.root.append(style);
-  settingsLayout=createSettingsLayout(base);
+  settingsLayout=createSettingsLayout(base,isDocumentContext(activeContext)?{allowedCategories:DOCUMENT_CATEGORIES,allowedSettings:DOCUMENT_SETTINGS}:{});
   const mount=document.createElement('div');mount.className='team-mount';base.root.querySelector('.body').append(mount);
-  const total=13+visualCards.length+toolCards.length+1+navinFeatures.length+2+3+2+additionalCards.length;
-  base.root.querySelector('.total').textContent=`${total} settings`;
+  updateTotalLabel();
   base.root.querySelector('.top p').textContent='One panel. Your preferences. Every page.';
   installPanelLanguage(base,{onChange:()=>settingsLayout.filter()});
-  const config=normalizeConfig({...window.AccessEaseConfig?.assist,storageKeyPrefix:'accessease.team.assist.v2',visualAffectsToolbar:true});
+  const config=normalizeConfig({visualAffectsToolbar:true,...window.AccessEaseConfig?.assist,storageKeyPrefix:currentKeys.assistPrefix});
   const strings=createStrings(config.strings);
   createRoot(mount).render(<SettingsProvider config={config} strings={strings}><ConfirmProvider portalTarget={base.root}><AuditProvider><AltTextProvider><UnifiedControls/></AltTextProvider></AuditProvider></ConfirmProvider></SettingsProvider>);
 }

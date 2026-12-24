@@ -1,7 +1,18 @@
 (() => {
   'use strict';
   if (document.getElementById('accessease-widget')) return;
-  const key = 'accessease.preferences.v1';
+  function detectWidgetContext(){
+    const cfg=window.AccessEaseConfig?.context;
+    if(cfg==='pdf'||cfg==='epub'||cfg==='website')return cfg;
+    const attr=document.documentElement?.dataset?.pluga11yContext;
+    if(attr==='pdf'||attr==='epub'||attr==='website')return attr;
+    if(document.contentType==='application/pdf')return 'pdf';
+    if(document.contentType==='application/epub+zip')return 'epub';
+    return 'website';
+  }
+  let widgetContext=detectWidgetContext();
+  const basePrefKey=ctx=>ctx==='pdf'||ctx==='epub'?`accessease.${ctx}.preferences.v1`:'accessease.preferences.v1';
+  let key = basePrefKey(widgetContext);
   const voiceNavigationKey='accessease.voice.navigation.v1';
   const defaults = {speech:false,rate:1,align:'original',simple:false,highlight:false,keyboard:false,focus:false,skip:false,targets:false,voice:false,switches:false,sticky:false,captions:false};
   const readingRates = [.75,1,1.1,1.25,1.5];
@@ -167,8 +178,11 @@
     }
     return parent.ownerDocument.documentElement.lang||'en';
   }
+  function contentScopeSelector(){const sel=window.AccessEaseConfig?.contentRootSelector;return typeof sel==='string'&&sel.trim()?sel.trim():'';}
+  function contentRoot(){const sel=contentScopeSelector();return (sel&&document.querySelector(sel))||document.body;}
   function simpleScopes(){
-    const scopes=new Set(),frames=new Set(),pending=[document.body];
+    const rootScope=contentRoot();
+    const scopes=new Set(),frames=new Set(),pending=[rootScope];
     while(pending.length){
       const scope=pending.pop();if(!scope||scopes.has(scope))continue;
       scopes.add(scope);
@@ -214,7 +228,8 @@
       for(const observer of simpleObservers.values())observer.disconnect();simpleObservers.clear();
       for(const [frame,listener]of simpleFrameLoads)frame.removeEventListener('load',listener);simpleFrameLoads.clear();return;
     }
-    const scopes=simpleScopes(),managed=node=>scopes.has(node.getRootNode().host?node.getRootNode():node.ownerDocument.body);
+    const rootScope=contentRoot();
+    const scopes=simpleScopes(),managed=node=>{const nodeRoot=node.getRootNode();return scopes.has(nodeRoot.host?nodeRoot:node.ownerDocument.body)||(rootScope!==document.body&&rootScope.contains(node));};
     simpleNodes.forEach((record,node)=>{
       if(!node.isConnected||!managed(node)||node.parentElement?.closest(`${simpleExcluded},textarea`)){
         if(node.nodeValue===record.applied)node.nodeValue=record.original;
@@ -316,22 +331,23 @@
     focusStyle.textContent=state.focus?'button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible,summary:focus-visible,a:focus-visible{outline:4px solid #2563eb!important;outline-offset:5px!important;box-shadow:0 0 0 8px #bfdbfe!important}':'';
     targetStyle.textContent=state.targets?'button,select{min-height:45px!important;min-width:45px!important}':'';
     if(state.keyboard||state.focus){
+      const scoped=contentScopeSelector(),rootScope=contentRoot();
       const targets=new Set();
-      const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
+      const walker=document.createTreeWalker(rootScope,NodeFilter.SHOW_TEXT);
       let textNode;
       while((textNode=walker.nextNode())){
         if(!/[\p{L}\p{N}]/u.test(textNode.textContent))continue;
         const parent=textNode.parentElement;
-        if(!parent||parent.closest('#accessease-widget,script,style,noscript,svg,picture,img,.course-art,[role="img"],[aria-hidden="true"],[hidden],[inert],a[href],button,input,select,textarea,summary,video,audio,[contenteditable="true"],[role="button"],[role="link"]'))continue;
+        if(!parent||parent.closest('#accessease-widget,script,style,noscript,svg,picture,img,.course-art,[role="img"],[aria-hidden="true"],[hidden],[inert],a[href],button,input,select,textarea,summary,video,audio,[contenteditable="true"],[role="button"],[role="link"]'+(scoped?',[data-uaw-ignore]':'')))continue;
         const block=parent.closest('h1,h2,h3,h4,h5,h6,p,li,blockquote,figcaption,caption,th,td,dt,dd,label,legend,pre');
         targets.add(block||parent);
       }
-      document.querySelectorAll('video[controls],audio[controls],[role="button"],[role="link"]').forEach(el=>{
-        if(!el.closest('[hidden],[inert],[aria-hidden="true"],#accessease-widget,.course-art,[role="img"]'))targets.add(el);
+      rootScope.querySelectorAll('video[controls],audio[controls],[role="button"],[role="link"]').forEach(el=>{
+        if(!el.closest('[hidden],[inert],[aria-hidden="true"],#accessease-widget,.course-art,[role="img"]'+(scoped?',[data-uaw-ignore]':'')))targets.add(el);
       });
       // Restore skipped top-level header controls, while leaving intentional
       // roving tab indexes inside menus/toolbars and hidden dropdowns alone.
-      document.querySelectorAll('header a[href],header button,[role="banner"] a[href],[role="banner"] button').forEach(el=>{
+      if(!scoped)document.querySelectorAll('header a[href],header button,[role="banner"] a[href],[role="banner"] button').forEach(el=>{
         if(el.tabIndex<0&&!el.disabled&&el.getAttribute('aria-disabled')!=='true'&&el.getClientRects().length&&getComputedStyle(el).visibility!=='hidden'&&!el.closest('[hidden],[inert],[aria-hidden="true"],[role="menu"],[role="menubar"],[role="toolbar"],[role="tablist"]'))targets.add(el);
       });
       targets.forEach(el=>{
@@ -343,7 +359,8 @@
       readingTabIndexes.clear();
     }
     document.querySelectorAll('[data-ae-text-flex]').forEach(el=>el.removeAttribute('data-ae-text-flex'));
-    if(state.align!=='original')document.querySelectorAll('a,button,label,span,div,p').forEach(el=>{
+    const cssScope=contentScopeSelector()||'body',rootScope=contentRoot();
+    if(state.align!=='original')rootScope.querySelectorAll('a,button,label,span,div,p').forEach(el=>{
       if(el===host||el.closest('#accessease-widget'))return;
       const hasText=[...el.childNodes].some(node=>node.nodeType===Node.TEXT_NODE&&node.textContent.trim());
       if(!hasText)return;
@@ -351,9 +368,9 @@
       if(['flex','inline-flex'].includes(css.display)&&['row','row-reverse'].includes(css.flexDirection))el.setAttribute('data-ae-text-flex','');
     });
     const flexAlignment=state.align==='center'?'center':state.align==='right'?'flex-end':'flex-start';
-    style.textContent=`${state.align!=='original'?`body,body *{text-align:${state.align}!important}body [data-ae-text-flex]{justify-content:${flexAlignment}!important}`:''}
-    ${state.targets?'body a,body button,body input,body select{min-height:45px!important;min-width:45px!important}body a{display:inline-flex!important;align-items:center!important}':''}
-    ${state.highlight?'body p:hover,body p:focus-within{background:#bfdbfe!important;color:#0f172a!important;outline:2px solid #2563eb!important;outline-offset:5px!important;border-radius:5px}':''}
+    style.textContent=`${state.align!=='original'?`${cssScope},${cssScope} *{text-align:${state.align}!important}${cssScope} [data-ae-text-flex]{justify-content:${flexAlignment}!important}`:''}
+    ${state.targets?`${cssScope} a,${cssScope} button,${cssScope} input,${cssScope} select{min-height:45px!important;min-width:45px!important}${cssScope} a{display:inline-flex!important;align-items:center!important}`:''}
+    ${state.highlight?`${cssScope} p:hover,${cssScope} p:focus-within{background:#bfdbfe!important;color:#0f172a!important;outline:2px solid #2563eb!important;outline-offset:5px!important;border-radius:5px}`:''}
     ${state.keyboard?'[data-ae-reading-target]:focus{outline:3px solid #2563eb!important;outline-offset:5px!important;border-radius:5px}':''}
     [data-ae-scanned]{outline:4px solid #2563eb!important;outline-offset:5px!important}`;
     applySimpleText();
@@ -540,8 +557,9 @@
     const scroll=text.match(/^(?:(?:scroll|move|go)\s+)?(?:the\s+)?(?:(page|screen|website|settings|panel)\s+)?(up|down)(?:\s+(?:in\s+)?(?:the\s+)?(page|screen|website|settings|panel))?$/);
     let action='';
     if(scroll){const settingsOnly=[scroll[1],scroll[3]].some(scope=>scope==='settings'||scope==='panel');scrollVoice(scroll[2]==='down'?450:-450,settingsOnly);action=`Scrolled ${scroll[2]}${settingsOnly?' in settings':''}`;}
-    else if(['next','next item','next control'].includes(text)){move(1);action='Moved to the next item';}
-    else if(['previous','previous item','previous control','back'].includes(text)){move(-1);action='Moved to the previous item';}
+    else if(['next page','previous page'].includes(text)&&typeof window.AccessEaseConfig?.onNavigate==='function'){const dir=text==='next page'?1:-1;const moved=window.AccessEaseConfig.onNavigate(dir);action=moved?(dir>0?'Moved to the next page':'Moved to the previous page'):(dir>0?'Already at the last page':'Already at the first page');}
+    else if(['next','next item','next control'].includes(text)){if(typeof window.AccessEaseConfig?.onNavigate==='function'&&(widgetContext==='pdf'||widgetContext==='epub')){const moved=window.AccessEaseConfig.onNavigate(1);action=moved?'Moved to the next page':'Already at the last page';}else{move(1);action='Moved to the next item';}}
+    else if(['previous','previous item','previous control','back'].includes(text)){if(typeof window.AccessEaseConfig?.onNavigate==='function'&&(widgetContext==='pdf'||widgetContext==='epub')){const moved=window.AccessEaseConfig.onNavigate(-1);action=moved?'Moved to the previous page':'Already at the first page';}else{move(-1);action='Moved to the previous item';}}
     else if(/^(click|select|activate|press|tap)\s+/.test(text)){const label=clickNamedVoiceControl(text.replace(/^(click|select|activate|press|tap)\s+(?:on\s+)?/,''));if(label===null)return;action=`Activated “${label}”`;}
     else if(['click','select','activate','press','tap'].includes(text)){const el=focused();if(!clickableControls().includes(el)){status('Say “click” followed by a button or link name, for example “click Save bookmark”.');return;}el.click();action='Activated the focused item';}
     else if(['read selected text','read selection','read page'].includes(text)){captureSelection();if(!selectedReadingText){status('Highlight the text first, then say “read selected text”.');return;}startSpeech();apply();action='Reading selected text';}
@@ -704,16 +722,19 @@
     if(scanned.tabIndex<0&&!scanned.hasAttribute('tabindex'))scanned.setAttribute('tabindex','-1');
     scanned.setAttribute('data-ae-scanned','');scanned.focus({preventScroll:true});scanned.scrollIntoView?.({block:'nearest',inline:'nearest',behavior:'auto'});
   }
-  function reset({reload=false}={}){
+  function reset({reload=false,persistImmediately=reload}={}){
     voiceRequested=false;stopSpeech();stopVoice();clearScan();latched.clear();selectedReadingText='';sentences=[];
-    Object.assign(state,defaults);teamExtension?.reset({persistImmediately:reload});apply();status('All settings have been reset.');
+    Object.assign(state,defaults);teamExtension?.reset({persistImmediately});apply();status('All settings have been reset.');
     if(reload){
       openPanel(false);
       try{sessionStorage.setItem('accessease.reset.reload.v1',JSON.stringify({href:location.href,expiresAt:Date.now()+60000}));}catch{}
       window.location.reload();
     }
   }
-  root.querySelector('.reset').addEventListener('click',()=>reset({reload:true}));
+  root.querySelector('.reset').addEventListener('click',()=>{
+    const shouldReload=window.AccessEaseConfig?.shouldReloadOnReset;
+    reset({reload:typeof shouldReload!=='function'||shouldReload(),persistImmediately:true});
+  });
   root.querySelectorAll('[data-setting]').forEach(el=>el.addEventListener('click',()=>{
     const id=el.dataset.setting;
     if(id==='voice'){
@@ -820,6 +841,21 @@
       apply();
     },
     registerExtension(extension){teamExtension=extension;apply();},
+    getContext:()=>widgetContext,
+    setContext(nextContext){
+      const next=nextContext==='pdf'||nextContext==='epub'?nextContext:'website';
+      if(next===widgetContext)return widgetContext;
+      persist();stopSpeech();stopVoice();clearScan();
+      widgetContext=next;key=basePrefKey(widgetContext);
+      let nextSaved={};try{nextSaved=JSON.parse(localStorage.getItem(key)||'{}')||{};}catch{}
+      for(const name of Object.keys(defaults))state[name]=typeof nextSaved[name]===typeof defaults[name]?nextSaved[name]:defaults[name];
+      state.rate=normalizeReadingRate(state.rate);
+      if(!['original','left','center','right','justify'].includes(state.align))state.align='original';
+      voiceRequested=nextSaved.voiceRequested===true||nextSaved.voice===true;
+      state.voice=false;
+      apply();
+      return widgetContext;
+    },
     refresh:apply,
   };
   if(voiceRequested)setVoicePhase('resume','Voice Commands are saved. Select Resume microphone to listen again.');
@@ -827,7 +863,7 @@
   resumeVoiceNavigation();
   // Load the shared feature bundle relative to this script on any host website.
   const teamScript=document.createElement('script');
-  teamScript.src=new URL('team-features.js?v=20261110-fast',assetBase).href;
+  teamScript.src=new URL('team-features.js?v=20261224-sec1',assetBase).href;
   teamScript.async=true;teamScript.fetchPriority='low';
   teamScript.onerror=()=>status('Additional settings could not load. Check the widget asset files.');
   let teamRequested=false;

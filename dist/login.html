@@ -40,6 +40,14 @@
           <input id="admin-password" name="password" type="password" autocomplete="current-password" maxlength="256" required placeholder="Enter your password">
           <button type="button" id="password-toggle" aria-label="Show password" aria-pressed="false">Show</button>
         </div>
+        <label id="widget-target-label" for="widget-target">Widget for</label>
+        <div class="select-field" id="widget-target-field">
+          <select id="widget-target" name="widgetTarget">
+            <option value="website">Web Accessibility</option>
+            <option value="epub">EPUB Reader Accessibility</option>
+          </select>
+          <svg class="select-chevron" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+        </div>
         <p id="login-error" role="alert" hidden></p>
         <button class="submit" type="submit">Sign in <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></button>
         <p id="login-status" role="status"></p>

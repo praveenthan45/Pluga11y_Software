@@ -12,13 +12,15 @@ export const settingCategories = [
 ];
 const searchAliases={dyslexiaFont:'Dyslexia-Friendly Font',voice:'Voice Commands',speech:'Text-to-Speech',colorVisionMode:'Color Blindness Support',visuals:'Brightness contrast saturation visual adjustments'};
 
-export function createSettingsLayout(base) {
+export function createSettingsLayout(base, options = {}) {
   const root=base.root,grid=root.querySelector('.grid');
   const originalControls=[...grid.children];
   const controlId=control=>control.dataset.setting||control.dataset.teamCard||control.querySelector('[data-setting]')?.dataset.setting||control.querySelector('select')?.id;
   grid.classList.add('settings-groups');
   const groups=new Map();
   let currentQuery='';
+  let allowedCategories=options.allowedCategories?new Set(options.allowedCategories):null;
+  let allowedSettings=options.allowedSettings?new Set(options.allowedSettings):null;
   const setExpanded=(group,expanded)=>{
     if(!group.toggle)expanded=true;
     group.controls.hidden=!expanded;
@@ -118,6 +120,7 @@ export function createSettingsLayout(base) {
     grid.dataset.categoryFilter='all';
     let matches=0;
     for(const [id,group] of groups){
+      const categoryAllowed=!allowedCategories||allowedCategories.has(id);
       const cards=[...group.controls.children].filter(card=>card.matches('.tile,.select-row,.team-card,.speech-setting,.voice-setting'));
       const order=settingCategories.find(category=>category.id===id).settings;
       const ordered=[...cards].sort((a,b)=>order.indexOf(controlId(a))-order.indexOf(controlId(b)));
@@ -125,14 +128,20 @@ export function createSettingsLayout(base) {
       let visible=0;
       for(const card of cards){
         const labelNode=card.querySelector('.card-title,.motion-title,strong,label,summary');
-        const id=controlId(card);
+        const cid=controlId(card);
+        const settingAllowed=categoryAllowed&&(!allowedSettings||allowedSettings.has(cid));
+        if(!settingAllowed){
+          card.hidden=true;
+          if(card===speechSetting){speedSearchExpanded=false;showSpeed();}
+          continue;
+        }
         const speedLabel=card===speechSetting?(base.panelLanguage?.searchText(rate.querySelector('label'))||rate.querySelector('label').textContent):'';
-        const label=(base.panelLanguage?.searchText(labelNode)||labelNode?.textContent||'')+' '+(searchAliases[id]||'')+' '+speedLabel;
+        const label=(base.panelLanguage?.searchText(labelNode)||labelNode?.textContent||'')+' '+(searchAliases[cid]||'')+' '+speedLabel;
         card.hidden=!label.toLowerCase().includes(query);
         if(card===speechSetting){speedSearchExpanded=Boolean(query)&&speedLabel.toLowerCase().includes(query);showSpeed();}
         if(!card.hidden)visible++;
       }
-      group.section.hidden=visible===0;
+      group.section.hidden=!categoryAllowed||visible===0;
       if(queryChanged)group.searchExpanded=true;
       setExpanded(group,query?group.searchExpanded:group.expanded);
       if(!group.section.hidden)matches+=visible;
@@ -144,5 +153,10 @@ export function createSettingsLayout(base) {
   const observer=new MutationObserver(filter);
   for(const group of groups.values())observer.observe(group.controls,{childList:true,subtree:true});
   filter();
-  return {targetFor,filter};
+  const setAllowed=(categories,settings)=>{
+    allowedCategories=categories?new Set(categories):null;
+    allowedSettings=settings?new Set(settings):null;
+    filter();
+  };
+  return {targetFor,filter,setAllowed};
 }
