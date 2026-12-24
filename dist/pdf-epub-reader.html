@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en" data-site-theme>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>pluga11y · EPUB Reader Accessibility</title>
+  <link rel="icon" href="/pluga11y-icon.svg?v=20261106-clean" type="image/svg+xml">
+  <link rel="stylesheet" href="/site-palette.css?v=pluga11y-purple">
+  <link rel="stylesheet" href="/brand.css?v=20261106-clean">
+  <link rel="stylesheet" href="/pdf-epub-reader.css?v=20261224-nocrop">
+  <script src="/epub-parser.js?v=20261224-100mb" defer></script>
+  <script src="/pdf-epub-reader.js?v=epub-stable-formatting" defer></script>
+  <script src="/pdf-epub-reader-config.js" defer></script>
+  <script src="/widget.js?v=20261224-sec1" defer></script>
+</head>
+<body>
+  <header class="reader-topbar" data-uaw-ignore data-simple-ignore>
+    <div class="reader-brand-group">
+      <a class="reader-brand" href="/pdf-epub-reader.html">
+        <img class="brand-logo" src="/pluga11y-icon.svg?v=20261106-clean" alt="">
+        <span class="ae-wordmark">
+          <span class="ae-wordmark-start" aria-hidden="true">plug</span>
+          <span class="ae-wordmark-end" aria-hidden="true">a11y</span>
+          <img class="plug-wordmark" src="/pluga11y-wordmark.svg?v=20261106-clean" alt="pluga11y" width="246" height="68" translate="no" data-uaw-ignore>
+        </span>
+      </a>
+      <span class="brand-tag">EPUB Reader Accessibility</span>
+    </div>
+
+    <nav class="mode-tabs" role="tablist" aria-label="Reader mode">
+      <button type="button" role="tab" id="tab-epub" class="mode-tab active" data-mode="epub" aria-selected="true" aria-controls="reader-main">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 7v14"/><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3Z"/></svg>
+        EPUB Reader Accessibility
+      </button>
+    </nav>
+
+    <div class="reader-top-actions">
+      <a class="button secondary" href="/pdf-epub-admin.html">← Dashboard</a>
+    </div>
+    <div class="epub-file-bar" id="epub-file-bar" hidden>
+      <span class="epub-file-name" id="epub-file-name"></span>
+      <button type="button" class="button secondary" id="close-epub-btn">Cancel</button>
+    </div>
+  </header>
+
+  <input id="file-input" type="file" accept=".epub,application/epub+zip" hidden>
+
+  <div class="reader-shell">
+    <aside class="reader-sidebar" id="reader-sidebar" aria-label="Document navigation" data-uaw-ignore data-simple-ignore>
+      <section class="sidebar-panel upload-panel" id="drop-zone" aria-labelledby="upload-heading">
+        <h2 id="upload-heading">Upload file</h2>
+        <div class="upload-actions" id="upload-actions">
+          <button type="button" class="button primary full-width" id="upload-epub-btn">Choose .epub file</button>
+          <small>EPUB files up to 100 MB</small>
+        </div>
+        <p id="upload-status" class="upload-status" role="status" aria-live="polite"></p>
+      </section>
+
+      <section class="sidebar-panel" id="toc-panel" aria-labelledby="toc-heading" hidden>
+        <div class="panel-row">
+          <h2 id="toc-heading">Chapters</h2>
+          <span class="chip" id="section-count">0</span>
+        </div>
+        <nav id="toc-list" class="toc-list" aria-label="Document sections"></nav>
+      </section>
+
+      <section class="sidebar-panel" id="audit-panel" aria-labelledby="audit-heading" hidden>
+        <div class="panel-row">
+          <h2 id="audit-heading">Accessibility check</h2>
+          <span class="chip" id="audit-summary"></span>
+        </div>
+        <ul id="audit-list" class="audit-list"></ul>
+      </section>
+    </aside>
+
+    <div class="reader-stage">
+      <main id="reader-main" class="reader-paper" role="main" aria-label="Document reader">
+        <section id="empty-state" class="empty-reader" data-uaw-ignore data-simple-ignore>
+          <span class="empty-reader-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 7v14"/><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3Z"/></svg>
+          </span>
+          <h1 id="empty-title">Upload an EPUB file to start reading</h1>
+          <p id="empty-desc">Drop a <code>.epub</code> file here or click below to open and read it with pluga11y.</p>
+          <button type="button" class="button primary" id="empty-upload-btn">Choose .epub file</button>
+        </section>
+
+        <header class="paper-header" id="paper-header" data-uaw-ignore data-simple-ignore hidden>
+          <h1 id="doc-title"></h1>
+          <p class="paper-author" id="doc-author"></p>
+        </header>
+
+        <article id="reader-content" class="reader-content" hidden></article>
+
+<footer class="paper-footer" id="paper-footer" aria-label="Page navigation" data-uaw-ignore data-simple-ignore hidden>
+          <button type="button" class="button secondary" id="reader-sidebar-toggle" aria-expanded="false" aria-controls="reader-sidebar" hidden>Contents</button>
+          <button type="button" class="button secondary" id="prev-btn" aria-label="Previous page"><span aria-hidden="true">←</span><span class="turn-label">Previous</span></button>
+          <span class="position-label" role="status"><span id="position-label">Page 1 of 1</span><span id="part-label" class="part-label" hidden></span></span>
+          <button type="button" class="button secondary" id="reader-settings-toggle" aria-label="Reading settings" aria-expanded="false" aria-controls="reader-settings">Aa</button>
+          <button type="button" class="button primary" id="next-btn" aria-label="Next page"><span class="turn-label">Next</span><span aria-hidden="true">→</span></button>
+        </footer>
+        <div class="reader-settings" id="reader-settings" hidden data-uaw-ignore data-simple-ignore role="group" aria-label="Reading settings">
+          <button type="button" id="reader-settings-close" aria-label="Close reading settings"><span aria-hidden="true">×</span></button>
+          <fieldset><legend>Theme</legend><button type="button" data-reader-theme="default">Default</button><button type="button" data-reader-theme="nocturne">Nocturne</button></fieldset>
+          <fieldset><legend>Typeface</legend><button type="button" data-reader-font="serif">Serif</button><button type="button" data-reader-font="tamil">Tamil</button><button type="button" data-reader-font="sans">Sans</button></fieldset>
+          <fieldset><legend>Text size <output id="reader-size-label">16px</output></legend><button type="button" id="reader-size-down" aria-label="Decrease reader text size">−</button><button type="button" id="reader-size-reset">Default</button><button type="button" id="reader-size-up" aria-label="Increase reader text size">+</button></fieldset>
+          <fieldset><legend>Layout</legend><button type="button" data-reader-layout="scroll">Scroll</button><button type="button" data-reader-layout="spread">Spread</button></fieldset>
+          <button type="button" id="reader-settings-reset">Reset settings</button>
+        </div>
+      </main>
+    </div>
+  </div>
+</body>
+</html>

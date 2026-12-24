@@ -37,7 +37,7 @@ test('a widget reset reload keeps the same page, query and fragment without forc
     result.listeners.pageshow.forEach(handler=>handler());
     assert.deepEqual(result.scrolls,[]);
     assert.equal(result.storage.has(resetReloadKey),false,'the reset exception is consumed once');
-    assert.deepEqual(runSession({type:'reload',pathname,search,hash}).redirects,['/'],'a later normal reload keeps its existing behavior');
+    assert.deepEqual(runSession({type:'reload',pathname,search,hash}).redirects,[],'normal reload stays on the current page');
   }
 });
 
@@ -48,17 +48,17 @@ test('a reset reload exception cannot redirect a different page or survive after
     '{invalid',
   ]){
     const result=runSession({type:'reload',pathname:'/learning-demo.html',resetMarker});
-    assert.deepEqual(result.redirects,['/']);
+    assert.deepEqual(result.redirects,[]);
   }
 });
 
-test('refreshing another signed-in page returns to the landing page',()=>{
-  for(const pathname of ['/learning-demo.html','/index.html']){
+test('refreshing another signed-in page stays on the same page',()=>{
+  for(const pathname of ['/learning-demo.html','/index.html','/pdf-epub-admin.html','/pdf-epub-reader.html']){
     const result=runSession({type:'reload',pathname});
-    assert.deepEqual(result.redirects,['/']);
-    assert.equal(result.added.length,0);
+    assert.deepEqual(result.redirects,[]);
+    assert.equal(result.added.length,1);
   }
-  assert.deepEqual(runSession({type:'reload',hash:'#reading'}).redirects,['/']);
+  assert.deepEqual(runSession({type:'reload',hash:'#reading'}).redirects,[]);
 });
 
 test('refreshing the landing page starts at the top and has no logout icon',async()=>{
@@ -73,10 +73,10 @@ test('refreshing the landing page starts at the top and has no logout icon',asyn
   assert.equal(result.requests[0],'/api/auth/session');
 });
 
-test('workspace startup redirects only on reload',()=>{
+test('workspace startup stays on the current page on reload',()=>{
   const guard=adminScript.slice(adminScript.lastIndexOf('const resetReload='));
   assert.ok(guard.startsWith('const resetReload='));
-  for(const [type,resetMarker,expected] of [['reload',null,['/']],['navigate',null,[]],['reload',JSON.stringify({href:'http://localhost:1434/admin#keys',expiresAt:Date.now()+60000}),[]]]){
+  for(const [type,resetMarker] of [['reload',null],['navigate',null],['reload',JSON.stringify({href:'http://localhost:1434/admin#keys',expiresAt:Date.now()+60000})]]){
     const redirects=[],started=[];
     let saved=resetMarker;
     vm.runInNewContext(guard,{
@@ -85,8 +85,8 @@ test('workspace startup redirects only on reload',()=>{
       sessionStorage:{getItem:()=>saved,removeItem:()=>{saved=null;}},
       start:()=>started.push(true)
     });
-    assert.deepEqual(redirects,expected);
-    assert.equal(started.length,expected.length?0:1);
+    assert.deepEqual(redirects,[]);
+    assert.equal(started.length,1);
     assert.equal(saved,null);
   }
 });

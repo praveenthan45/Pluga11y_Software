@@ -430,13 +430,13 @@ test('screen-edge reading controls resize guide and mask without opening setting
   await page.getByRole('button', { name: 'Close Panel', exact: true }).click();
   await page.mouse.move(500,350);
   await page.getByRole('button', { name: 'Increase reading guide size', exact: true }).click();
-  expect((await settings(page)).guideHeight).toBe(10);
-  await expect.poll(() => page.locator('.guide').evaluate(el => getComputedStyle(el).height)).toBe('10px');
+  expect((await settings(page)).guideHeight).toBe(6);
+  await expect.poll(() => page.locator('.guide').evaluate(el => getComputedStyle(el).height)).toBe('6px');
   await page.getByRole('button', { name: 'Increase reading mask size', exact: true }).click();
   expect((await settings(page)).maskHeight).toBe(130);
   await page.getByRole('button', { name: 'Decrease reading guide size', exact: true }).click();
   await page.getByRole('button', { name: 'Decrease reading mask size', exact: true }).click();
-  expect((await settings(page)).guideHeight).toBe(8);
+  expect((await settings(page)).guideHeight).toBe(4);
   expect((await settings(page)).maskHeight).toBe(120);
   await page.evaluate(() => window.AccessibilityWidget.getInstance().setSettings({ guideHeight:24, maskHeight:Math.ceil(innerHeight / 10) * 10 }));
   await expect(page.getByRole('button', { name: 'Increase reading guide size', exact: true })).toBeDisabled();

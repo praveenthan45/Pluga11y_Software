@@ -1,4 +1,5 @@
 import { createHmac, createHash, timingSafeEqual } from 'node:crypto';
+import { cleanWebAltText as cleanText } from '../../server/openAIAltTextProvider.mjs';
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_BODY_BYTES = 7 * 1024 * 1024;
@@ -40,13 +41,6 @@ function validateIdentity(value) {
       !/^[a-zA-Z0-9._:-]{1,120}$/.test(imageId || '') ||
       !/^[a-f0-9]{64}$/.test(imageHash || '')) return null;
   return { siteId, pagePath, imageId, imageHash };
-}
-
-function cleanText(text, allowEmpty = false) {
-  if (typeof text !== 'string') return null;
-  const clean = text.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
-  if ((!clean && !allowEmpty) || clean.length > 500 || /^(an? )?(image|picture|photo) of (an? )?(image|picture|photo)\.?$/i.test(clean)) return null;
-  return clean;
 }
 
 function sniffMime(bytes) {

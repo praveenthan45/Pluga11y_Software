@@ -4,7 +4,7 @@ let accountUsername='Admin',accountEmail='',accountRole='admin';
 let csrf='',data={sites:[],keys:[],orders:[],billing:{}},pendingPayment=null;
 const titles={overview:['Overview','Dashboard','Connect your clients’ websites. Manage their keys. Make room for everyone.'],websites:['Websites','Websites','Register and manage the websites connected to your accessibility toolkit.'],keys:['API keys','API keys','Generate, install and manage domain-restricted website keys.'],billing:['Billing & payments','Billing & payments','Activate website access through a verified Razorpay payment.'],integration:['Installation','Installation','Bring pluga11y to a client website with a single embed code.']};
 function notice(message,error=false){$('notice').textContent=message;$('notice').classList.toggle('error',error);$('notice').hidden=false;}
-function view(name){if(!titles[name])name='overview';document.querySelectorAll('[data-page]').forEach(section=>section.hidden=section.dataset.page!==name);document.querySelectorAll('.nav-item').forEach(button=>{button.classList.toggle('active',button.dataset.view===name);if(button.dataset.view===name)button.setAttribute('aria-current','page');else button.removeAttribute('aria-current');});document.body.dataset.adminView=name;$('current-view').textContent=titles[name][0];if(name==='overview')$('page-title').textContent=`Welcome back, ${accountUsername}!`;else $('page-title').innerHTML=titles[name][1];$('page-description').textContent=titles[name][2];history.replaceState(null,'','#'+name);}
+function view(name){if(!titles[name])name='overview';document.querySelectorAll('[data-page]').forEach(section=>section.hidden=section.dataset.page!==name);document.querySelectorAll('.nav-item').forEach(button=>{button.classList.toggle('active',button.dataset.view===name);if(button.dataset.view===name)button.setAttribute('aria-current','page');else button.removeAttribute('aria-current');});document.body.dataset.adminView=name;$('current-view').textContent=titles[name][0];if(name==='overview')$('page-title').textContent=`Welcome back, ${accountUsername}!`;else $('page-title').textContent=titles[name][1];$('page-description').textContent=titles[name][2];history.replaceState(null,'','#'+name);}
 document.querySelectorAll('[data-view]').forEach(button=>button.addEventListener('click',()=>view(button.dataset.view)));
 $('new-website').addEventListener('click',()=>{view('websites');$('site-name').focus();});
 async function api(route,input){const response=await fetch('/api/platform/'+route,{method:input?'POST':'GET',credentials:'same-origin',headers:input?{'Content-Type':'application/json','X-CSRF-Token':csrf}:{},body:input?JSON.stringify(input):undefined});if(response.status===401){location.replace('/login');throw Error('Sign in to continue.');}const result=await response.json();if(!response.ok)throw Error(result.error||'Request failed.');return result;}
@@ -125,5 +125,5 @@ const resetReload=(()=>{
     return saved?.href===location.href&&Number.isFinite(saved.expiresAt)&&saved.expiresAt>Date.now();
   }catch{return false;}
 })();
-if(performance.getEntriesByType?.('navigation')?.[0]?.type==='reload'&&!resetReload)location.replace('/');
-else start();
+void resetReload;
+start();

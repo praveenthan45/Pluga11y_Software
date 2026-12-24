@@ -5,6 +5,98 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { randomBytes, scryptSync, createHash } from 'node:crypto';
+import { Readable } from 'node:stream';
+import { EventEmitter } from 'node:events';
+import { handleAltText, resetAltTextCacheForTests } from '../server/altText.mjs';
+
+test('EPUB image requests use the shared web vision provider and its own cache', async t => {
+  const workspace = fileURLToPath(new URL('../', import.meta.url));
+  const directory = await mkdtemp(path.join(workspace, '.server-test-'));
+  const previousDataDir = process.env.PLATFORM_DATA_DIR;
+  const previousKey = process.env.OPENAI_API_KEY;
+  const previousModel = process.env.ASSISTACCESS_OPENAI_MODEL;
+  const previousProvider = process.env.ALT_TEXT_PROVIDER;
+  const previousGeminiKey = process.env.GEMINI_API_KEY;
+  process.env.ALT_TEXT_PROVIDER = 'local';
+  process.env.PLATFORM_DATA_DIR = directory;
+  process.env.OPENAI_API_KEY = '';
+  process.env.ASSISTACCESS_OPENAI_MODEL = 'gpt-4.1-mini';
+  resetAltTextCacheForTests();
+  t.after(async () => {
+    for (const [name, value] of Object.entries({ PLATFORM_DATA_DIR: previousDataDir, OPENAI_API_KEY: previousKey, ASSISTACCESS_OPENAI_MODEL: previousModel, ALT_TEXT_PROVIDER: previousProvider, GEMINI_API_KEY: previousGeminiKey })) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    resetAltTextCacheForTests();
+    if (path.dirname(directory) === path.resolve(workspace) && path.basename(directory).startsWith('.server-test-')) {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  const image = await readFile(new URL('../AssistAccess/test-host/images/chart.png', import.meta.url));
+  const data = image.toString('base64');
+  const description = 'Four blue bars rise from Q1 to Q4.';
+  const localModel = 'onnx-community/Qwen3-VL-2B-Instruct-ONNX';
+  const localKey = `scene-v4:local:${localModel}:${createHash('sha256').update(image).digest('hex')}`;
+  await writeFile(path.join(directory, 'alt-text-cache.json'), JSON.stringify({ [localKey]: description }));
+  const upstream = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, 'https://api.openai.com/v1/responses');
+    assert.equal(options.headers.Authorization, 'Bearer fixture-openai-key');
+    const body = JSON.parse(options.body);
+    assert.equal(body.model, 'gpt-4.1-mini');
+    assert.equal(body.store, false);
+    assert.equal(body.input[0].content[1].image_url, `data:image/png;base64,${data}`);
+    return Response.json({ output: [{ content: [{ type: 'output_text', text: JSON.stringify({ suggestion: description }) }] }] });
+  });
+
+  async function request(prefetch = false) {
+    const req = Readable.from([Buffer.from(JSON.stringify({ documentType: 'epub', data, prefetch }))]);
+    req.method = 'POST';
+    req.headers = { 'content-type': 'application/json', 'x-accessease-key': 'fixture-reader-key' };
+    const res = Object.assign(new EventEmitter(), { setHeader() {} });
+    return handleAltText(req, res, '/api/alt-text/generate', {
+      json: (_res, status, body) => ({ status, ...body }),
+      validatePdfEpubRequest: async () => ({ reader: { id: 'fixture-reader' }, origin: 'https://reader.example' }),
+    });
+  }
+
+  assert.equal((await request()).provider, 'local');
+  assert.equal((await request()).cached, true);
+  assert.equal(upstream.mock.callCount(), 0);
+  process.env.OPENAI_API_KEY = 'fixture-openai-key';
+  assert.equal((await request(true)).status, 202);
+  assert.equal(upstream.mock.callCount(), 0);
+  assert.deepEqual(await request(), { status: 200, ok: true, alt: description, provider: 'openai', model: 'gpt-4.1-mini', cached: false });
+  assert.equal((await request(true)).cached, true);
+  assert.equal(upstream.mock.callCount(), 1);
+  upstream.mock.mockImplementation(async () => { throw new Error('Upstream unavailable'); });
+  process.env.ASSISTACCESS_OPENAI_MODEL = 'fixture-failing-model';
+  const fallback = await request();
+  assert.equal(fallback.provider, 'local');
+  assert.equal(fallback.alt, description);
+  assert.equal(fallback.cached, true);
+  process.env.ALT_TEXT_PROVIDER = 'gemini';
+  process.env.GEMINI_API_KEY = 'fixture-gemini-key';
+  upstream.mock.mockImplementation(async (url, options) => {
+    assert.match(url, /generativelanguage\.googleapis\.com\/v1beta\/models\/.+:generateContent$/);
+    assert.equal(options.headers['x-goog-api-key'], 'fixture-gemini-key');
+    const body = JSON.parse(options.body);
+    assert.equal(body.contents[0].parts[1].inline_data.data, data);
+    return Response.json({ candidates: [{ content: { parts: [{ thought: true, text: 'Internal reasoning' }, { text: description }] } }] });
+  });
+  const gemini = await request();
+  assert.equal(gemini.provider, 'gemini');
+  assert.equal(gemini.alt, description);
+  assert.equal(gemini.cached, false);
+  assert.equal((await request()).cached, true);
+  const cacheFile = path.join(directory, 'alt-text-cache.json');
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const saved = await readFile(cacheFile, 'utf8').catch(() => '');
+    if (/epub-web-v1:gpt-4\.1-mini:/.test(saved)) return;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.fail('The EPUB description cache was not persisted');
+});
 
 test('HTTP deployment: admin-only login, removal of legacy accounts, preserved keys, persistence and session expiry', { timeout: 60000 }, async () => {
   const workspace = process.env.TEST_APP_ROOT || fileURLToPath(new URL('../', import.meta.url));

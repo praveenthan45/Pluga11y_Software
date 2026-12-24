@@ -35,7 +35,7 @@
 .panel .panel-language-list button:hover{background:var(--ae-bg);border-color:var(--ae-buttons)}
 .panel .panel-language-list button[aria-selected=true]{background:var(--ae-primary);color:var(--ae-surface);border-color:var(--ae-primary)}
 
-.panel .body{padding:0 18px 16px;scrollbar-color:var(--ae-buttons) var(--ae-bg)}
+.panel .body{padding:0 18px 16px;overflow-x:hidden;scrollbar-color:var(--ae-buttons) var(--ae-bg)}
 .panel .grid.settings-groups{gap:12px}
 .panel .settings-group{background:var(--ae-surface);border-color:var(--ae-container-border)}
 .panel .category-heading{background:var(--ae-bg);color:var(--ae-text);font-size:14px;line-height:1.45}
@@ -150,7 +150,7 @@
 .team-summary-card>header button{min-width:44px}
 .team-toast,.team-progress-label{background:var(--ae-buttons);color:var(--ae-surface)}
 .team-progress{background:var(--ae-primary)}
-.guide{background:transparent;border-color:var(--ae-primary)}
+.guide{background:var(--ae-primary)}
 .mask{background:var(--ae-text);opacity:.6}
 .reading-size-controls button{width:44px;min-height:44px;color:var(--ae-primary)}
 .skip{min-height:44px;background:var(--ae-primary);color:var(--ae-surface)}
@@ -184,7 +184,9 @@
   .panel .panel-toolbar .team-search input,.panel .category-controls .team-options :is(select,input:not([type=range])),.panel .category-controls .select-row select{font-size:16px}
   .panel .body{padding:0 12px 12px}
   .panel .footer{padding:6px 12px calc(6px + env(safe-area-inset-bottom,0px))}
-  .panel .status{font-size:11px;max-height:44px}
+  .panel .footer-actions{flex-wrap:wrap;gap:8px}
+  .panel .status{font-size:11px;max-height:44px;min-width:120px}
+  .panel .reset{min-height:44px;min-width:120px}
 }
 /* Respect the operating system's high contrast palette. */
 @media(forced-colors:active){

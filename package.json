@@ -5,16 +5,17 @@
   "type": "module",
   "scripts": {
     "build": "vite build --config integration/vite.config.js",
-    "test": "node tests/voice-commands.test.cjs && node tests/sticky-keys.test.cjs && node --test tests/unified.test.cjs tests/widget-loading.test.cjs tests/branding.test.cjs tests/admin-revoke.test.cjs tests/voice-runtime.test.cjs tests/reading-speed.test.cjs tests/visible-focus.test.cjs tests/switch-support.test.cjs tests/image-alt-text.test.mjs tests/simplified-navigation.test.mjs tests/simple-text.test.cjs tests/landing-refresh.test.cjs tests/platform.test.mjs tests/flashing.test.mjs tests/reduce-motion.test.mjs tests/panel-language.test.mjs tests/panel-size.test.cjs tests/font-reflow.test.mjs tests/light-theme.test.mjs tests/grayscale.test.mjs tests/accessibility-modes.test.cjs tests/additional-settings.test.cjs",
+    "test": "node tests/voice-commands.test.cjs && node tests/sticky-keys.test.cjs && node --test tests/unified.test.cjs tests/widget-loading.test.cjs tests/branding.test.cjs tests/admin-revoke.test.cjs tests/voice-runtime.test.cjs tests/reading-speed.test.cjs tests/visible-focus.test.cjs tests/switch-support.test.cjs tests/image-alt-text.test.mjs tests/simplified-navigation.test.mjs tests/simple-text.test.cjs tests/landing-refresh.test.cjs tests/platform.test.mjs tests/flashing.test.mjs tests/reduce-motion.test.mjs tests/panel-language.test.mjs tests/panel-size.test.cjs tests/font-reflow.test.mjs tests/light-theme.test.mjs tests/grayscale.test.mjs tests/accessibility-modes.test.cjs tests/additional-settings.test.cjs tests/epub-reader.test.cjs",
     "test:server": "node --test tests/server.test.mjs",
     "package:cpanel": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/package-cpanel.ps1"
   },
   "dependencies": {
+    "@huggingface/transformers": "^4.3.2",
     "react": "18.3.1",
     "react-dom": "18.3.1"
   },
   "devDependencies": {
-    "vite": "6.4.1",
-    "jsdom": "26.0.0"
+    "jsdom": "26.0.0",
+    "vite": "^6.4.6"
   }
 }

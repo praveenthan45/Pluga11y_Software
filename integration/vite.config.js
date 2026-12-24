@@ -20,7 +20,14 @@ export default defineConfig({
       return { code: code.replaceAll('.woff2?url', '.woff2?url&no-inline'), map: null };
     },
   }],
+  esbuild: {
+    drop: ['debugger'],
+    pure: ['console.log', 'console.debug', 'console.info'],
+    legalComments: 'none',
+  },
   build: {
+    sourcemap: false,
+    minify: 'esbuild',
     outDir: fileURLToPath(new URL('../dist', import.meta.url)),
     emptyOutDir: false,
     lib: {

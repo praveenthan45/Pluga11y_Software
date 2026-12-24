@@ -13,7 +13,7 @@ Use Node 24 or later for the built-in SQLite store (`node:sqlite` currently prin
 | Variable | Purpose |
 | --- | --- |
 | `OPENAI_API_KEY` | Required for real generation; never place it in Vite variables or browser config. |
-| `ASSISTACCESS_OPENAI_MODEL` | Vision-capable Responses model; defaults to `gpt-4.1-mini`. |
+| `ASSISTACCESS_OPENAI_MODEL` | Vision-capable Responses model shared with the EPUB reader. Defaults to `gpt-4.1-mini`. |
 | `ASSISTACCESS_TOKEN_SECRET` | Random signing secret of at least 32 characters. |
 | `ASSISTACCESS_SITES_JSON` | JSON object mapping each tenant site ID to `origins`, `allowAI`, and `allowPersistence`. |
 | `ASSISTACCESS_DB_PATH` | Durable SQLite correction database path. Back up and protect this file. |
