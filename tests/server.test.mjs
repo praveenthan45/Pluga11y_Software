@@ -39,7 +39,9 @@ test('EPUB image requests use the shared web vision provider and its own cache',
   const description = 'Four blue bars rise from Q1 to Q4.';
   const localModel = 'onnx-community/Qwen3-VL-2B-Instruct-ONNX';
   const localKey = `scene-v4:local:${localModel}:${createHash('sha256').update(image).digest('hex')}`;
-  await writeFile(path.join(directory, 'alt-text-cache.json'), JSON.stringify({ [localKey]: description }));
+  await writeFile(path.join(directory, 'alt-text-cache.json'), JSON.stringify({
+    [localKey]: 'Illustration titled “Sales” shows four blue bars rise from Q1 to Q4.',
+  }));
   const upstream = t.mock.method(globalThis, 'fetch', async (url, options) => {
     assert.equal(url, 'https://api.openai.com/v1/responses');
     assert.equal(options.headers.Authorization, 'Bearer fixture-openai-key');
@@ -47,21 +49,26 @@ test('EPUB image requests use the shared web vision provider and its own cache',
     assert.equal(body.model, 'gpt-4.1-mini');
     assert.equal(body.store, false);
     assert.equal(body.input[0].content[1].image_url, `data:image/png;base64,${data}`);
-    return Response.json({ output: [{ content: [{ type: 'output_text', text: JSON.stringify({ suggestion: description }) }] }] });
+    return Response.json({ output: [{ content: [{ type: 'output_text', text: JSON.stringify({ suggestion: 'Illustration titled “Sales” depicts four blue bars rise from Q1 to Q4.' }) }] }] });
   });
 
-  async function request(prefetch = false) {
+  async function request(prefetch = false, admin = false) {
     const req = Readable.from([Buffer.from(JSON.stringify({ documentType: 'epub', data, prefetch }))]);
     req.method = 'POST';
-    req.headers = { 'content-type': 'application/json', 'x-accessease-key': 'fixture-reader-key' };
+    req.headers = admin
+      ? { 'content-type': 'application/json', 'x-csrf-token': 'test' }
+      : { 'content-type': 'application/json', 'x-accessease-key': 'fixture-reader-key' };
     const res = Object.assign(new EventEmitter(), { setHeader() {} });
     return handleAltText(req, res, '/api/alt-text/generate', {
       json: (_res, status, body) => ({ status, ...body }),
+      current: admin ? { role: 'admin', csrf: 'test' } : null,
+      sameOrigin: () => admin,
       validatePdfEpubRequest: async () => ({ reader: { id: 'fixture-reader' }, origin: 'https://reader.example' }),
     });
   }
 
   assert.equal((await request()).provider, 'local');
+  assert.equal((await request()).alt, description);
   assert.equal((await request()).cached, true);
   assert.equal(upstream.mock.callCount(), 0);
   process.env.OPENAI_API_KEY = 'fixture-openai-key';
@@ -85,13 +92,14 @@ test('EPUB image requests use the shared web vision provider and its own cache',
     assert.equal(body.contents[0].parts[1].inline_data.data, data);
     assert.match(body.contents[0].parts[0].text, /charts and diagrams/i);
     assert.match(body.contents[0].parts[0].text, /do not guess species/i);
-    return Response.json({ candidates: [{ content: { parts: [{ thought: true, text: 'Internal reasoning' }, { text: `Alt text: ${description}` }] } }] });
+    return Response.json({ candidates: [{ content: { parts: [{ thought: true, text: 'Internal reasoning' }, { text: 'Alt text: Illustration titled “Sales” shows four blue bars rise from Q1 to Q4.' }] } }] });
   });
-  const gemini = await request();
+  assert.equal((await request(true)).status, 202, 'uncached third-party prefetch stays deferred');
+  const gemini = await request(true, true);
   assert.equal(gemini.provider, 'gemini');
   assert.equal(gemini.alt, description);
   assert.equal(gemini.cached, false);
-  assert.equal((await request()).cached, true);
+  assert.equal((await request()).cached, true, 'the visible page can reuse the prefetched description');
   process.env.OPENAI_API_KEY = '';
   process.env.GEMINI_MODEL = 'fixture-gemini-uncached-model';
   upstream.mock.mockImplementation(async () => Response.json({}, { status: 429, headers: { 'Retry-After': '7' } }));

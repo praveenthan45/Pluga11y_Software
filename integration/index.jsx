@@ -143,7 +143,8 @@ function applyVisualSettings() {
   const effective=effectiveVisualSettings(visual,additional);
   const baseSettings=base.getSettings();
   updateEpubFormatting(effective,baseSettings);
-  visualEngine.apply(effective);readingEngine.apply(effective);
+  visualEngine.apply({...effective,adjustEpubImageColors:activeContext==='epub'});
+  readingEngine.apply(effective);
   cognitiveReadingEngine?.apply(additional.cognitiveReading);
   widgetAppearance?.apply(effective,baseSettings);
 }
@@ -241,7 +242,9 @@ function Range({id,label,value,min,max,step=1,onChange,suffix=''}) {
 function VisualOptions({id}) {
   if(id==='fontScale')return <><p className="team-description">Resize all page text. The settings panel keeps its own size.</p><div className="team-row"><button aria-label="Decrease Text Size" disabled={visual.fontScale<=.5} onClick={()=>changeVisual({fontScale:visual.fontScale-.1})}>−</button><button aria-label="Reset Text Size" onClick={()=>changeVisual({fontScale:1})}>{Math.round(visual.fontScale*100)}%</button><button aria-label="Increase Text Size" disabled={visual.fontScale>=2} onClick={()=>changeVisual({fontScale:visual.fontScale+.1})}>+</button></div></>;
   if(['contrast','dark','light'].includes(id))return <Toggle label={visualCards.find(card=>card[0]===id)[1]} value={visual.theme===id} onChange={on=>changeVisual({theme:on?id:'default'})}/>;
-  if(id==='colorVisionMode')return <div className="team-row"><label htmlFor="team-color-mode">Color palette</label><select id="team-color-mode" value={visual.colorVisionMode} onChange={event=>changeVisual({colorVisionMode:event.target.value})}>{COLOR_MODES.map(mode=><option key={mode.id} value={mode.id}>{mode.name}</option>)}</select><p className="team-description">Changes website backgrounds, text and controls to the selected assistance palette. Normal / Default restores original colors. Images and video keep their original colors.</p></div>;
+  if(id==='colorVisionMode')return <div className="team-row"><label htmlFor="team-color-mode">Color palette</label><select id="team-color-mode" value={visual.colorVisionMode} onChange={event=>changeVisual({colorVisionMode:event.target.value})}>{COLOR_MODES.map(mode=><option key={mode.id} value={mode.id}>{mode.name}</option>)}</select><p className="team-description">{activeContext==='epub'
+    ? 'Adjusts EPUB backgrounds, text, and images to help distinguish colors. Normal / Default restores the original colors.'
+    : 'Changes website backgrounds, text and controls to the selected assistance palette. Normal / Default restores original colors. Images and video keep their original colors.'}</p></div>;
   if(id==='spacingPreset')return <><div className="team-row"><label htmlFor="team-spacing">Spacing preset</label><select id="team-spacing" value={visual.spacingPreset} onChange={event=>changeVisual({spacingPreset:event.target.value,...(SPACING_PRESETS[event.target.value]||{}),customSpacingOverrides:[]})}>{['default','comfortable','wide','custom'].map(preset=><option key={preset}>{preset}</option>)}</select></div>{visual.spacingPreset==='custom'&&[['lineHeight','Line height',1.2,2.5,.1,'×'],['letterSpacing','Letter spacing',0,.2,.01,'em'],['paragraphSpacing','Paragraph spacing',0,3,.1,'em']].map(([key,label,min,max,step,suffix])=><Range key={key} id={key} label={label} value={visual[key]} min={min} max={max} step={step} suffix={suffix} onChange={value=>changeVisual({[key]:value,customSpacingOverrides:[...new Set([...visual.customSpacingOverrides,key])]})}/>)}</>;
   return <><Toggle label={visualCards.find(card=>card[0]===id)[1]} value={visual[id]} onChange={value=>changeVisual({[id]:value})}/>
     {id==='magnifier'&&<div className="team-row"><p>Magnification: 1.5×</p><p className="team-description">Move the pointer over text or focus a text control to enlarge it.</p></div>}
