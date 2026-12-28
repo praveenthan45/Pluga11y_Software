@@ -141,7 +141,7 @@ test('EPUB illustrations with a shared title get distinct descriptions while ret
     <p id="credit">Illustrated edition</p>
     <img id="road" alt="The Orphans" aria-describedby="credit" src="data:image/png;base64,dGh1bWJuYWls" data-epub-alt-src="data:image/png;base64,b3JwaGFucy1yb2Fk">
     <img id="hearth" alt="The Orphans" src="data:image/png;base64,b3JwaGFucy1oZWFydGg=">
-    <img alt="A girl in a red dress bows beside a seated woman near a fireplace." src="data:image/png;base64,YXV0aG9yZWQ=">
+    <img id="authored" alt="A girl in a red dress bows beside a seated woman near a fireplace." src="data:image/png;base64,YXV0aG9yZWQ=">
     <img alt="" role="presentation" src="data:image/png;base64,ZGVjb3JhdGlvbg==">
   </main>`, { pretendToBeVisual: true, url: 'http://localhost' });
   const { window } = dom;
@@ -152,6 +152,7 @@ test('EPUB illustrations with a shared title get distinct descriptions while ret
   const descriptions = new Map([
     ['b3JwaGFucy1yb2Fk', 'Two children walk hand in hand, with a goose beside them.'],
     ['b3JwaGFucy1oZWFydGg=', 'A child bows to a woman seated by the fireplace.'],
+    ['YXV0aG9yZWQ=', 'A girl in red bows to a seated woman beside a hearth.'],
   ]);
   const requested = [];
   window.AccessEaseConfig = { generateEpubAltText: true, altTextProxy: { endpoint: '/describe', apiKey: 'test-key' } };
@@ -162,11 +163,11 @@ test('EPUB illustrations with a shared title get distinct descriptions while ret
   };
   const stop = showImageAltText({ document: doc, context: 'epub', contentRoot: main });
   try {
-    for (let retry = 0; retry < 50 && doc.querySelectorAll('[data-alt-status="ai"]').length < 2; retry++) {
+    for (let retry = 0; retry < 50 && doc.querySelectorAll('[data-alt-status="ai"]').length < 3; retry++) {
       await new Promise(resolve => setTimeout(resolve, 5));
     }
     assert.deepEqual(new Set(requested), new Set(descriptions.keys()));
-    assert.equal(requested.length, 2);
+    assert.equal(requested.length, 3);
     assert.equal(road.getAttribute('alt'), 'The Orphans');
     assert.equal(road.getAttribute('src'), 'data:image/png;base64,dGh1bWJuYWls');
     assert.equal(hearth.getAttribute('alt'), 'The Orphans');
@@ -174,6 +175,9 @@ test('EPUB illustrations with a shared title get distinct descriptions while ret
     assert.equal(credit, 'credit');
     assert.equal(doc.getElementById(roadDescription).textContent, descriptions.get('b3JwaGFucy1yb2Fk'));
     assert.equal(doc.getElementById(hearth.getAttribute('aria-describedby')).textContent, descriptions.get('b3JwaGFucy1oZWFydGg='));
+    const authored = doc.getElementById('authored');
+    assert.equal(authored.getAttribute('alt'), 'A girl in a red dress bows beside a seated woman near a fireplace.');
+    assert.equal(doc.getElementById(authored.getAttribute('aria-describedby')).textContent, descriptions.get('YXV0aG9yZWQ='));
   } finally {
     stop();
     assert.equal(road.getAttribute('aria-describedby'), 'credit');
@@ -220,11 +224,60 @@ test('EPUB metadata-only configuration reads authored descriptions without sendi
   }
 });
 
-test('default EPUB lookup falls back to a caption or generates a scene description for publisher placeholders', async () => {
+test('EPUB recovers from temporary failures and retries failed images without replacing good descriptions', async () => {
+  const dom = new JSDOM('<div id="widget"></div><main><img src="data:image/png;base64,cmV0cnktdGVtcA=="><img src="data:image/png;base64,cmV0cnktbWFudWFs"></main>', {
+    pretendToBeVisual: true, url: 'https://reader.example',
+  });
+  const { window } = dom;
+  const doc = window.document;
+  const main = doc.querySelector('main');
+  const host = doc.getElementById('widget');
+  const [first, second] = main.querySelectorAll('img');
+  const calls = new Map();
+  let repaired = false;
+  let renewals = 0;
+  const proxy = { endpoint: '/describe', runtimeToken: 'expired', refreshRuntimeToken: async () => {
+    renewals++;
+    proxy.runtimeToken = 'renewed';
+  } };
+  window.AccessEaseConfig = { altTextProxy: proxy };
+  window.fetch = async (_url, { headers, body }) => {
+    if (headers.Authorization === 'Bearer expired') return Response.json({}, { status: 401 });
+    const { data } = JSON.parse(body);
+    const count = (calls.get(data) || 0) + 1;
+    calls.set(data, count);
+    if (data === 'cmV0cnktdGVtcA==') {
+      if (count === 1) return Response.json({}, { status: 429, headers: { 'Retry-After': '0.05' } });
+      if (count === 2) return Response.json({}, { status: 503 });
+      return Response.json({ alt: 'Green leaves shade a narrow garden path.' });
+    }
+    return repaired ? Response.json({ alt: 'A watering can rests next to seedlings.' })
+      : Response.json({ retryable: false }, { status: 502 });
+  };
+  const stop = showImageAltText({ document: doc, host, context: 'epub', contentRoot: main });
+  const waitFor = async predicate => {
+    for (let i = 0; i < 250 && !predicate(); i++) await new Promise(resolve => setTimeout(resolve, 20));
+    assert.ok(predicate());
+  };
+  try {
+    await waitFor(() => first.getAttribute('aria-label')?.includes('garden path'));
+    assert.ok(renewals >= 1);
+    assert.equal(calls.get('cmV0cnktdGVtcA=='), 3);
+    assert.equal(calls.get('cmV0cnktbWFudWFs'), 1);
+    assert.equal(second.hasAttribute('aria-label'), false);
+    repaired = true;
+    host.dispatchEvent(new window.Event('accessease:retry-image-descriptions'));
+    await waitFor(() => second.getAttribute('aria-label')?.includes('watering can'));
+    assert.equal(calls.get('cmV0cnktdGVtcA=='), 3);
+    assert.equal(calls.get('cmV0cnktbWFudWFs'), 2);
+  } finally { stop(); window.close(); }
+});
+
+test('EPUB generates descriptions by default and keeps a publisher caption when generation fails', async () => {
   const dom = new JSDOM(`<main>
     <img id="scene" alt="Figure illustrating Introduction (page 227)" src="data:image/png;base64,bWFya2V0LXNjZW5l">
     <figure><img id="captioned" alt="Figure 3.2" src="data:image/png;base64,Y2FwdGlvbmVkLWltYWdl"><figcaption>A seated vendor arranges goods at a market stall.</figcaption></figure>
-    <img alt="A white dog sleeps" src="data:image/png;base64,cHVibGlzaGVyLWFsdA==">
+    <img id="dog" alt="A white dog sleeps" src="data:image/png;base64,cHVibGlzaGVyLWFsdA==">
     <img aria-labelledby="photo-label" src="data:image/png;base64,cGxhY2Vob2xkZXItbGFiZWw=">
     <p id="photo-label">Figure illustrating Chapter 2 (page 45)</p>
   </main>`, { pretendToBeVisual: true, url: 'http://localhost' });
@@ -234,24 +287,29 @@ test('default EPUB lookup falls back to a caption or generates a scene descripti
   const calls = [];
   const market = 'A vendor sells produce at an outdoor market beside two children.';
   const second = 'A woman carries a basket on an outdoor path.';
+  const dog = 'A white dog lies curled up asleep on a rug.';
   window.AccessEaseConfig = { altTextProxy: { endpoint: '/describe', apiKey: 'test-key' } };
   window.fetch = async (_url, options) => {
     const { data } = JSON.parse(options.body);
     calls.push(data);
-    return { ok: true, status: 200, json: async () => ({ alt: data === 'bWFya2V0LXNjZW5l' ? market : second }) };
+    if (data === 'Y2FwdGlvbmVkLWltYWdl') return Response.json({ retryable: false }, { status: 502 });
+    const alt = data === 'bWFya2V0LXNjZW5l' ? market : data === 'cHVibGlzaGVyLWFsdA==' ? dog : second;
+    return Response.json({ alt });
   };
   const stop = showImageAltText({ document: doc, context: 'epub', contentRoot: main });
   try {
-    for (let attempt = 0; attempt < 50 && doc.querySelectorAll('[data-alt-status="ai"]').length < 2; attempt++) {
+    for (let attempt = 0; attempt < 50 && doc.querySelectorAll('[data-alt-status="ai"]').length < 3; attempt++) {
       await new Promise(resolve => setTimeout(resolve, 5));
     }
-    assert.deepEqual(calls.sort(), ['bWFya2V0LXNjZW5l', 'cGxhY2Vob2xkZXItbGFiZWw=']);
+    assert.deepEqual(calls.sort(), ['Y2FwdGlvbmVkLWltYWdl','bWFya2V0LXNjZW5l','cGxhY2Vob2xkZXItbGFiZWw=','cHVibGlzaGVyLWFsdA==']);
     assert.equal(doc.getElementById('scene').getAttribute('aria-label'), market);
     const captionRef = doc.getElementById('captioned').getAttribute('aria-describedby');
     assert.equal(doc.getElementById(captionRef).textContent, 'Caption: A seated vendor arranges goods at a market stall.');
     const labelled = main.querySelector('[aria-labelledby="photo-label"]');
     assert.equal(doc.getElementById(labelled.getAttribute('aria-describedby')).textContent, second);
-    assert.ok(main.querySelector('[alt="A white dog sleeps"]'));
+    const dogImage = doc.getElementById('dog');
+    assert.equal(dogImage.alt, 'A white dog sleeps');
+    assert.equal(doc.getElementById(dogImage.getAttribute('aria-describedby')).textContent, dog);
     assert.equal(doc.querySelector('[data-accessease-alt-layer]').textContent.includes('Figure illustrating'), false);
   } finally {
     stop();

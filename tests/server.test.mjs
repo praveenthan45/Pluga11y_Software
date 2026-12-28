@@ -17,13 +17,14 @@ test('EPUB image requests use the shared web vision provider and its own cache',
   const previousModel = process.env.ASSISTACCESS_OPENAI_MODEL;
   const previousProvider = process.env.ALT_TEXT_PROVIDER;
   const previousGeminiKey = process.env.GEMINI_API_KEY;
+  const previousGeminiModel = process.env.GEMINI_MODEL;
   process.env.ALT_TEXT_PROVIDER = 'local';
   process.env.PLATFORM_DATA_DIR = directory;
   process.env.OPENAI_API_KEY = '';
   process.env.ASSISTACCESS_OPENAI_MODEL = 'gpt-4.1-mini';
   resetAltTextCacheForTests();
   t.after(async () => {
-    for (const [name, value] of Object.entries({ PLATFORM_DATA_DIR: previousDataDir, OPENAI_API_KEY: previousKey, ASSISTACCESS_OPENAI_MODEL: previousModel, ALT_TEXT_PROVIDER: previousProvider, GEMINI_API_KEY: previousGeminiKey })) {
+    for (const [name, value] of Object.entries({ PLATFORM_DATA_DIR: previousDataDir, OPENAI_API_KEY: previousKey, ASSISTACCESS_OPENAI_MODEL: previousModel, ALT_TEXT_PROVIDER: previousProvider, GEMINI_API_KEY: previousGeminiKey, GEMINI_MODEL: previousGeminiModel })) {
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;
     }
@@ -82,13 +83,25 @@ test('EPUB image requests use the shared web vision provider and its own cache',
     assert.equal(options.headers['x-goog-api-key'], 'fixture-gemini-key');
     const body = JSON.parse(options.body);
     assert.equal(body.contents[0].parts[1].inline_data.data, data);
-    return Response.json({ candidates: [{ content: { parts: [{ thought: true, text: 'Internal reasoning' }, { text: description }] } }] });
+    assert.match(body.contents[0].parts[0].text, /charts and diagrams/i);
+    assert.match(body.contents[0].parts[0].text, /do not guess species/i);
+    return Response.json({ candidates: [{ content: { parts: [{ thought: true, text: 'Internal reasoning' }, { text: `Alt text: ${description}` }] } }] });
   });
   const gemini = await request();
   assert.equal(gemini.provider, 'gemini');
   assert.equal(gemini.alt, description);
   assert.equal(gemini.cached, false);
   assert.equal((await request()).cached, true);
+  process.env.OPENAI_API_KEY = '';
+  process.env.GEMINI_MODEL = 'fixture-gemini-uncached-model';
+  upstream.mock.mockImplementation(async () => Response.json({}, { status: 429, headers: { 'Retry-After': '7' } }));
+  assert.equal((await request()).retryable, true);
+  process.env.OPENAI_API_KEY = 'fixture-openai-key';
+  process.env.ASSISTACCESS_OPENAI_MODEL = 'gpt-4.1-mini';
+  upstream.mock.mockImplementation(async () => Response.json({ candidates: [{ finishReason: 'MAX_TOKENS', content: { parts: [{ text: 'Four blue' }] } }] }));
+  const rescued = await request();
+  assert.equal(rescued.provider, 'openai');
+  assert.equal(rescued.alt, description);
   const cacheFile = path.join(directory, 'alt-text-cache.json');
   for (let attempt = 0; attempt < 30; attempt++) {
     const saved = await readFile(cacheFile, 'utf8').catch(() => '');
