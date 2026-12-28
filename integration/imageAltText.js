@@ -1,4 +1,5 @@
 import { isDocumentContext } from './contextAdapter.js';
+import { directEpubDescription } from '../server/epubDescription.mjs';
 
 function textFromIdRefs(doc, value) {
   if (!value) return '';
@@ -44,9 +45,11 @@ function isPlaceholderDescription(value) {
     /^(?:page|p\.)\s*[\divxlcdm]+[.\s]*$/i.test(text);
 }
 
-function usableEpubDescription(text) {
-  return Boolean(text?.trim() && !isPlaceholderDescription(text) &&
-    !/^(?:image description unavailable\b|no image description\b|i (?:cannot|can’t|can't|am unable to)\b)/i.test(text.trim()));
+function usableEpubDescription(value) {
+  const text = directEpubDescription(value);
+  if (!text || isPlaceholderDescription(text) ||
+      /^(?:image description unavailable\b|no image description\b|i (?:cannot|can’t|can't|am unable to)\b)/i.test(text)) return '';
+  return text;
 }
 
 function resolveDocumentImageInfo(el, doc, rect, useEpubMetadata, describedBy) {
@@ -304,6 +307,11 @@ export function showImageAltText({ document: doc = document, host, context = 'we
     const describedBy = image.getAttribute('aria-describedby');
     const authoredDescriptionIds = aria?.attribute === 'aria-describedby' && aria.generated === describedBy ? aria.previous : describedBy;
     const info = resolveDocumentImageInfo(image, doc, rect, epubMode, authoredDescriptionIds);
+    if (generateEpubDescriptions && info.kind === 'described') {
+      const direct = directEpubDescription(info.text);
+      if (!direct) return { kind: 'missing', text: 'No image description provided.', source: 'placeholder' };
+      info.text = direct;
+    }
     if (epubMode && info.kind === 'missing') info.text = 'No image description provided.';
     return info;
   }
@@ -477,8 +485,8 @@ export function showImageAltText({ document: doc = document, host, context = 'we
     if (!generateDescriptions || disposed || typeof view.fetch !== 'function') return;
     if (aiResults.has(node)) return;
     const source = descriptionSource(node);
-    const saved = source && sourceDescriptions.get(source);
-    if (epubMode && usableEpubDescription(saved)) {
+    const saved = epubMode && source && usableEpubDescription(sourceDescriptions.get(source));
+    if (saved) {
       aiResults.set(node, { state: 'ready', text: saved });
       return;
     }
@@ -529,8 +537,9 @@ export function showImageAltText({ document: doc = document, host, context = 'we
       if (!current()) return;
       if (prefetch && prefetch.source === descriptionSource(node)) await prefetch.result;
       if (!current()) return;
-      const cachedAlt = readAiCache(hashKey);
-      if (cachedAlt && (!epubMode || usableEpubDescription(cachedAlt))) {
+      const cached = readAiCache(hashKey);
+      const cachedAlt = epubMode ? usableEpubDescription(cached) : cached;
+      if (cachedAlt) {
         rememberSource(node, cachedAlt);
         aiResults.set(node, { state: 'ready', text: cachedAlt });
         scan();
@@ -550,8 +559,9 @@ export function showImageAltText({ document: doc = document, host, context = 'we
         if (normalized.data !== raster.data) result = await requestWithRetry(normalized, controller.signal, onWait);
       }
       if (!current()) return;
-      const alt = typeof result.data?.alt === 'string' ? result.data.alt.trim() : '';
-      if (result.ok && alt && (!epubMode || usableEpubDescription(alt))) {
+      const output = typeof result.data?.alt === 'string' ? result.data.alt.trim() : '';
+      const alt = epubMode ? usableEpubDescription(output) : output;
+      if (result.ok && alt) {
         writeAiCache(hashKey, alt);
         rememberSource(node, alt);
         aiResults.set(node, { state: 'ready', text: alt });
@@ -603,8 +613,8 @@ export function showImageAltText({ document: doc = document, host, context = 'we
       const nextPage = reader.getNextEpubPageContent();
       const image = nextPage && [...nextPage.querySelectorAll('img')].find(node => {
         if (node.closest('[hidden],[inert],[data-uaw-ignore]') || !/^data:image\//i.test(descriptionSource(node) || '')) return false;
-        const info = getImageInfo(node);
-        return info.kind !== 'decorative';
+        return !usableEpubDescription(sourceDescriptions.get(descriptionSource(node))) &&
+          getImageInfo(node).kind !== 'decorative';
       });
       if (!image) return;
       const job = { source: descriptionSource(image), controller: new AbortController() };
@@ -616,15 +626,16 @@ export function showImageAltText({ document: doc = document, host, context = 'we
         const hashKey = EPUB_CACHE_PREFIX + await hashPayload(raster.data, view.crypto);
         if (usableEpubDescription(readAiCache(hashKey))) return;
         const response = await requestDescription({ ...raster, prefetch: true }, job.controller.signal);
-        if (response.ok && typeof response.data?.alt === 'string' && usableEpubDescription(response.data.alt)) {
-          writeAiCache(hashKey, response.data.alt.trim());
-          rememberSource(image, response.data.alt.trim());
+        const alt = response.ok && usableEpubDescription(response.data?.alt);
+        if (alt) {
+          writeAiCache(hashKey, alt);
+          rememberSource(image, alt);
         }
       })().catch(() => {}).finally(() => {
         if (prefetch === job) prefetch = undefined;
         schedulePrefetch();
       });
-    }, 750);
+    }, 450);
   }
 
   function onEpubPageChange() {

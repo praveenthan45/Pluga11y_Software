@@ -2,13 +2,26 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
 import {showImageAltText} from '../integration/imageAltText.js';
+import {directEpubDescription} from '../server/epubDescription.mjs';
+
+test('EPUB descriptions remove illustration titles and preserve meaningful image text',()=>{
+  const examples=[
+    ['Illustration titled “Brother and Sister,” depicting two children reading together.', 'Two children reading together.'],
+    ["An illustration titled 'A Child's Book' shows two children by a fire.", 'Two children by a fire.'],
+    ['Illustration titled Brother and Sister features a girl holding a book.', 'A girl holding a book.'],
+    ['Alt text: This picture shows a red door beside a window.', 'A red door beside a window.'],
+    ['Illustration titled "Brother and Sister"', ''],
+    ['A blue sign reads “OPEN 9 AM – 5 PM”.', 'A blue sign reads “OPEN 9 AM – 5 PM”.'],
+  ];
+  for(const [input, expected] of examples) assert.equal(directEpubDescription(input),expected);
+});
 
 test('generated and cached descriptions display only the image description',async()=>{
   const dom=new JSDOM('<main><img src="data:image/png;base64,dGVzdC1kZXNjcmlwdGlvbg==" style="opacity:1"></main>',{pretendToBeVisual:true,url:'http://localhost'});
   const {window}=dom,doc=window.document;
   window.AccessEaseConfig={generateEpubAltText:true,altTextProxy:{endpoint:'/describe',apiKey:'test-key'}};
   let requests=0;
-  window.fetch=async()=>{requests++;return {ok:true,status:200,json:async()=>({alt:'A woman holding a stuffed animal.'})};};
+  window.fetch=async()=>{requests++;return {ok:true,status:200,json:async()=>({alt:'Illustration titled "The Toy" shows a woman holding a stuffed animal.'})};};
   window.HTMLElement.prototype.getClientRects=()=>[{}];
   window.HTMLElement.prototype.getBoundingClientRect=()=>({left:20,top:20,right:320,bottom:320,width:300,height:300});
   try{
@@ -82,7 +95,7 @@ test('turning to a prepared EPUB image reuses its in-flight description', async 
     main.replaceChildren(next.content.cloneNode(true));
     main.dispatchEvent(new window.Event('epubpagechange'));
     assert.equal(requests[0].signal.aborted, false);
-    resolveCaption({ ok: true, status: 200, json: async () => ({ alt: 'A goose on a path.' }) });
+    resolveCaption({ ok: true, status: 200, json: async () => ({ alt: 'Illustration titled “The Goose” depicts a goose on a path.' }) });
     await waitFor(() => doc.querySelector('[data-alt-status="ai"]'));
     assert.equal(requests.length, 1);
     assert.equal(main.querySelector('img').getAttribute('aria-label'), 'A goose on a path.');

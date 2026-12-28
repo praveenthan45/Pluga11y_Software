@@ -6,6 +6,7 @@ import { applyLightTheme } from './lightTheme.js';
 import { applyContrastTheme, contrastThemeCss } from './contrastTheme.js';
 import { reflowText } from './textReflow.js';
 import { applyColorVision } from './colorVision.js';
+import { createImageColorVision } from './imageColorVision.js';
 import { applyGrayscale } from './grayscale.js';
 import { applyAdditionalVisuals } from './additionalVisuals.js';
 const TEXT_SKIP = 'script,style,noscript,svg,svg *,canvas,iframe,[data-uaw-ignore],[data-uaw-ignore] *,[data-uaw-icon],[data-uaw-icon] *,[aria-hidden="true"],[aria-hidden="true"] *';
@@ -15,6 +16,7 @@ const TEXT = `${SCOPE}:not(:where(svg, svg *, img, video, canvas, [data-uaw-icon
 export function createContentEngine({ root = document.body, host, nonce, styleRoot = document.head }) {
   const journal = new Map();
   const scopes = new Map();
+  let imageColorVision;
   let current, timer, lastScrollAt=-Infinity, dyslexiaReady=!document.fonts, dyslexiaLoading=false;
   const stylesheet = document.createElement('style');
   if (nonce) stylesheet.nonce = nonce;
@@ -135,6 +137,13 @@ export function createContentEngine({ root = document.body, host, nonce, styleRo
       applyContrastTheme([...new Set([...canvas,...elements])],settings.theme,override);
     }
     if (settings.grayscale) applyGrayscale([...scopes.keys()],override);
+    if (settings.adjustEpubImageColors && !settings.grayscale && settings.colorVisionMode !== 'default') {
+      const imageRoot = root === document.body ? root.querySelector('main,[role="main"]') : root;
+      if (imageRoot) {
+        imageColorVision ??= createImageColorVision(root.ownerDocument);
+        imageColorVision.apply(imageRoot, settings.colorVisionMode, override);
+      }
+    }
     // Commit scaled inline values while transitions are disabled, then return
     // the host's hover/focus transitions unchanged.
     root.getBoundingClientRect();
@@ -188,6 +197,7 @@ export function createContentEngine({ root = document.body, host, nonce, styleRo
     destroy() {
       current=null;
       clearTimeout(timer); observer.disconnect(); window.removeEventListener('resize', resize); window.removeEventListener('scroll', scrolled); restore(); stylesheet.remove();
+      imageColorVision?.destroy();
       for (const [el, previous] of scopes) previous === null ? el.removeAttribute('data-uaw-scope') : el.setAttribute('data-uaw-scope', previous);
       scopes.clear();
     },

@@ -484,3 +484,56 @@ test('the first desktop resize after opening an EPUB keeps the mounted spread', 
     assert.equal(content.children[1].textContent, 'Second part');
   } finally { ui.close(); }
 });
+
+test('EPUB color blindness presets recolor book images and restore their original appearance', async () => {
+  const ui = setup();
+  try {
+    const { window, element, upload } = ui;
+    const { document } = window;
+    window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+    document.elementFromPoint = () => null;
+    Object.defineProperty(document, 'currentScript', { value: { src: 'http://localhost/widget.js' } });
+    for (const file of ['widget.js', 'team-features.js']) window.eval(readFileSync(require.resolve(`../dist/${file}`), 'utf8'));
+    await waitFor(() => window.AccessEaseTeam);
+    const image = '<img alt="Cover illustration" style="filter:brightness(0.9)" src="data:image/png;base64,eA==">';
+    const svg = '<svg viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><rect width="20" height="20" fill="blue"/></svg>';
+    window.Pluga11yEpubParser = { parseFile: async () => ({ ...epub('Color test'), chapters: [
+      { title: 'Earlier chapter', html: image + svg },
+      { title: 'Later chapter', html: image + svg },
+    ] }) };
+    upload('color-test.epub');
+    await waitFor(() => window.Pluga11yReader.getDocumentState());
+    const content = element('reader-content');
+    const cover = content.querySelector('img');
+    const illustration = content.querySelector('svg');
+    const panelImage = window.AccessEase.root.querySelector('.top img');
+    const originalSrc = cover.getAttribute('src');
+    const originalPanelFilter = panelImage.style.filter;
+    const select = window.AccessEase.root.querySelector('#team-color-mode');
+    const changeMode = mode => {
+      select.value = mode;
+      select.dispatchEvent(new window.Event('change', { bubbles: true }));
+    };
+    const filters = new Set();
+    for (const mode of ['protanopia', 'deuteranopia', 'tritanopia']) {
+      changeMode(mode);
+      assert.match(cover.style.filter, /^brightness\(0\.9\) url\(/);
+      assert.match(illustration.style.filter, /^url\(/);
+      filters.add(illustration.style.filter);
+      assert.equal(cover.getAttribute('src'), originalSrc);
+      assert.equal(cover.getAttribute('alt'), 'Cover illustration');
+      assert.equal(panelImage.style.filter, originalPanelFilter);
+      assert.equal(window.Pluga11yReader.getDocumentState().index, 0);
+    }
+    assert.equal(filters.size, 3);
+    element('next-btn').click();
+    const nextImage = content.querySelector('img');
+    await new Promise(resolve => window.setTimeout(resolve, 160));
+    assert.match(nextImage.style.filter, /url\(/);
+    changeMode('monochrome');
+    assert.equal(nextImage.style.filter, 'brightness(0.9) grayscale(1)');
+    changeMode('default');
+    assert.equal(nextImage.style.filter, 'brightness(0.9)');
+    assert.equal(content.querySelector('svg').style.filter, '');
+  } finally { ui.close(); }
+});
