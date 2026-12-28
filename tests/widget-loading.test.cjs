@@ -44,6 +44,26 @@ test('embed overlaps public downloads with validation without executing an unapp
   }finally{t.dom.window.close();}
 });
 
+test('embedded EPUB readers share token renewal across simultaneous description requests', async () => {
+  const t=setup();
+  let validations=0;
+  t.w.fetch=async (_url,options)=>{
+    assert.equal(options.headers['X-AccessEase-Key'],'test-key');
+    const runtimeToken='fixture-token-'+(++validations);
+    return {ok:true,json:async()=>({ok:true,target:'epub',runtimeToken,expiresIn:900})};
+  };
+  try {
+    t.w.eval(source('embed.js'));
+    await settle();
+    const proxy=t.w.AccessEaseConfig.altTextProxy;
+    assert.equal(proxy.runtimeToken,'fixture-token-1');
+    assert.ok(proxy.expiresAt>Date.now());
+    await Promise.all([proxy.refreshRuntimeToken(),proxy.refreshRuntimeToken()]);
+    assert.equal(proxy.runtimeToken,'fixture-token-2');
+    assert.equal(validations,2);
+  } finally { t.dom.window.close(); }
+});
+
 test('revoked, rejected and unreachable keys never execute the preloaded widget',async()=>{
   for(const result of [{ok:false},{ok:true,json:async()=>({ok:false})},new Error('Network unavailable')]){
     const t=setup();

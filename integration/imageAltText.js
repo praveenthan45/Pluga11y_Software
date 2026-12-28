@@ -37,19 +37,16 @@ function findSiblingCaption(el) {
   return '';
 }
 
-function needsEpubDescription(image, info) {
-  if (info.kind !== 'described') return false;
-  const normalize = value => (value || '').replace(/^(label|title|caption):\s*/i, '').replace(/\s+/g, ' ').trim().toLowerCase();
-  const text = normalize(info.text);
-  return text.split(' ').length <= 6 || text === normalize(image.getAttribute('title')) ||
-    (info.source !== 'figcaption' && text === normalize(findSiblingCaption(image)));
-}
-
 function isPlaceholderDescription(value) {
   const text = value.replace(/^(?:label|title|caption):\s*/i, '').replace(/\s+/g, ' ').trim();
   return /^(?:an?\s+)?(?:figure|image|illustration|photo(?:graph)?|picture|graphic)(?:\s+(?:[\d.ivxlcdm]+|placeholder))?[\s.:]*$/i.test(text) ||
     /^(?:figure|image|illustration|photo(?:graph)?|picture)\s+illustrating\b.+\(\s*page\s+[\w.-]+\s*\)[.\s]*$/i.test(text) ||
     /^(?:page|p\.)\s*[\divxlcdm]+[.\s]*$/i.test(text);
+}
+
+function usableEpubDescription(text) {
+  return Boolean(text?.trim() && !isPlaceholderDescription(text) &&
+    !/^(?:image description unavailable\b|no image description\b|i (?:cannot|can’t|can't|am unable to)\b)/i.test(text.trim()));
 }
 
 function resolveDocumentImageInfo(el, doc, rect, useEpubMetadata, describedBy) {
@@ -101,9 +98,13 @@ function resolveDocumentImageInfo(el, doc, rect, useEpubMetadata, describedBy) {
 }
 
 const AI_CACHE_PREFIX = 'pluga11y.ai-alt.v4::';
+const EPUB_CACHE_PREFIX = 'epub-scene-v3:';
 const MAX_AI_EDGE = 1024;
+const MAX_EPUB_IMAGE_EDGE = 1536;
 const MAX_DIRECT_DATA_CHARS = 250000;
 const AI_CONCURRENCY = 3;
+const DESCRIPTION_RETRY_DELAYS = [500, 2000];
+const MAX_AUTOMATIC_RETRY_WAIT = 120000;
 const aiMemoryCache = new Map();
 const sourceDescriptions = new Map();
 let imageDescriptionId = 0;
@@ -142,28 +143,31 @@ function waitForImageReady(img, signal) {
   if (img.complete && img.naturalWidth > 0) return Promise.resolve();
   if (img.complete && img.naturalWidth === 0) return Promise.reject(new Error('Image failed to load.'));
   return new Promise((resolve, reject) => {
+    const view = img.ownerDocument.defaultView;
     const onLoad = () => { cleanup(); resolve(); };
     const onError = () => { cleanup(); reject(new Error('Image failed to load.')); };
     const onAbort = () => { cleanup(); reject(new DOMException('Aborted', 'AbortError')); };
     const cleanup = () => {
+      view.clearTimeout(timeout);
       img.removeEventListener('load', onLoad);
       img.removeEventListener('error', onError);
       signal?.removeEventListener('abort', onAbort);
     };
+    const timeout = view.setTimeout(() => { cleanup(); reject(new Error('Image load timed out.')); }, 12000);
     img.addEventListener('load', onLoad, { once: true });
     img.addEventListener('error', onError, { once: true });
     signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
 
-async function rasterizeImage(node, doc, signal, { useOriginal = true, allowGif = true } = {}) {
+async function rasterizeImage(node, doc, signal, { useOriginal = true, allowGif = true, reencode = false, maxEdge = MAX_AI_EDGE } = {}) {
   const view = doc.defaultView;
   const isSvg = node.localName?.toLowerCase() === 'svg';
   const original = useOriginal ? node.getAttribute('data-epub-alt-src') : null;
   const rawSrc = isSvg ? '' : (original || selectedImageSource(node) || '');
 
   // Send compact raster data URLs directly without canvas re-encoding when already sized well.
-  if (rawSrc.length <= MAX_DIRECT_DATA_CHARS) {
+  if (!reencode && rawSrc.length <= MAX_DIRECT_DATA_CHARS) {
     const match = /^data:(image\/(?:png|jpeg|webp|gif));base64,(.+)$/i.exec(rawSrc);
     if (match && (allowGif || match[1].toLowerCase() !== 'image/gif')) return { mimeType: match[1].toLowerCase(), data: match[2] };
   }
@@ -185,7 +189,7 @@ async function rasterizeImage(node, doc, signal, { useOriginal = true, allowGif 
       await waitForImageReady(drawable, signal);
     } catch (error) {
       if (error?.name === 'AbortError') throw error;
-      return rasterizeImage(node, doc, signal, { useOriginal: false, allowGif });
+      return rasterizeImage(node, doc, signal, { useOriginal: false, allowGif, reencode, maxEdge });
     }
   } else {
     await waitForImageReady(node, signal);
@@ -195,7 +199,7 @@ async function rasterizeImage(node, doc, signal, { useOriginal = true, allowGif 
   const natH = drawable.naturalHeight || Math.round(node.getBoundingClientRect().height) || 0;
   if (!natW || !natH) throw new Error('Image dimensions unavailable.');
 
-  const scale = Math.min(1, MAX_AI_EDGE / Math.max(natW, natH));
+  const scale = Math.min(1, maxEdge / Math.max(natW, natH));
   const width = Math.max(1, Math.round(natW * scale));
   const height = Math.max(1, Math.round(natH * scale));
   const canvas = doc.createElement('canvas');
@@ -211,10 +215,14 @@ async function rasterizeImage(node, doc, signal, { useOriginal = true, allowGif 
     throw new Error('Image origin blocks reading pixels.');
   }
   const prefersPng = isSvg || /^data:image\/(png|svg\+xml)/i.test(rawSrc);
-  const outMime = prefersPng ? 'image/png' : 'image/jpeg';
+  let outMime = prefersPng && !reencode ? 'image/png' : 'image/jpeg';
   let dataUrl;
   try {
-    dataUrl = prefersPng ? canvas.toDataURL('image/png') : canvas.toDataURL('image/jpeg', 0.8);
+    dataUrl = canvas.toDataURL(outMime, 0.86);
+    if (outMime === 'image/png' && dataUrl.length > 1_200_000) {
+      outMime = 'image/jpeg';
+      dataUrl = canvas.toDataURL(outMime, 0.86);
+    }
   } catch {
     throw new Error('Image origin blocks reading pixels.');
   }
@@ -251,7 +259,8 @@ export function showImageAltText({ document: doc = document, host, context = 'we
   const epubMode = context === 'epub';
   const epubGeneration = view.AccessEaseConfig?.generateEpubAltText;
   const generateDescriptions = context === 'pdf' || (epubMode && epubGeneration !== false);
-  const enrichAuthoredLabels = epubMode && epubGeneration === true;
+  const generateEpubDescriptions = epubMode && generateDescriptions;
+  const rasterOptions = epubMode ? { allowGif: false, maxEdge: MAX_EPUB_IMAGE_EDGE } : {};
   const layer = doc.createElement('div');
   layer.dataset.accesseaseAltLayer = ''; layer.setAttribute('data-uaw-ignore', ''); layer.setAttribute('aria-hidden', 'true');
   const setStyle = (element, values) => { for (const [property, value] of Object.entries(values)) if (element.style.getPropertyValue(property) !== value) element.style.setProperty(property, value, 'important'); };
@@ -273,6 +282,22 @@ export function showImageAltText({ document: doc = document, host, context = 'we
   let sessionRequest;
   let notConfigured = false;
   let notConfiguredMsg = '';
+  let retryNotBefore = 0;
+
+  function retryDelay(response) {
+    const header = response.headers?.get('Retry-After');
+    if (!header) return 0;
+    return /^\d+(?:\.\d+)?$/.test(header) ? Number(header) * 1000 : Math.max(0, (Date.parse(header) || 0) - Date.now());
+  }
+
+  function waitToRetry(ms, signal) {
+    return new Promise((resolve, reject) => {
+      if (signal.aborted) { reject(signal.reason); return; }
+      const timer = view.setTimeout(() => { signal.removeEventListener('abort', abort); resolve(); }, ms);
+      const abort = () => { view.clearTimeout(timer); reject(signal.reason); };
+      signal.addEventListener('abort', abort, { once: true });
+    });
+  }
 
   function getImageInfo(image, rect) {
     const aria = generatedAria.get(image);
@@ -351,11 +376,15 @@ export function showImageAltText({ document: doc = document, host, context = 'we
     if (!supplemental) node.dataset.aeAiAlt = 'true';
   }
 
-  async function requestDescription(payload, signal) {
+  async function requestDescription(payload, signal, renew = true) {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     const body = JSON.stringify(epubMode ? { ...payload, documentType: 'epub' } : payload);
     const proxy = view.AccessEaseConfig?.altTextProxy;
     if (proxy?.endpoint && (proxy?.runtimeToken || proxy?.apiKey)) {
+      if (renew && proxy.refreshRuntimeToken && proxy.expiresAt && Date.now() + 15000 >= proxy.expiresAt) {
+        await proxy.refreshRuntimeToken();
+        return requestDescription(payload, signal, false);
+      }
       const authHeaders = proxy.runtimeToken
         ? { Authorization: `Bearer ${proxy.runtimeToken}` }
         : { 'X-AccessEase-Key': proxy.apiKey };
@@ -368,13 +397,18 @@ export function showImageAltText({ document: doc = document, host, context = 'we
         body,
       });
       const json = await response.json().catch(() => null);
-      return { status: response.status, ok: response.ok, data: json };
+      if (renew && response.status === 401 && proxy.refreshRuntimeToken) {
+        await proxy.refreshRuntimeToken();
+        return requestDescription(payload, signal, false);
+      }
+      return { status: response.status, ok: response.ok, data: json, delay: retryDelay(response) };
     }
     if (!sessionRequest) {
       sessionRequest = view.fetch('/api/auth/session', {
         credentials: 'same-origin',
         cache: 'no-store',
-        signal: abortController?.signal,
+        signal: abortController && typeof AbortSignal.any === 'function'
+          ? AbortSignal.any([abortController.signal, AbortSignal.timeout(10000)]) : abortController?.signal,
       }).then(async response => {
         if (!response.ok) return { ok: false, status: response.status, data: { error: 'Sign in required for image descriptions.' } };
         const session = await response.json().catch(() => ({}));
@@ -398,7 +432,37 @@ export function showImageAltText({ document: doc = document, host, context = 'we
       body,
     });
     const json = await response.json().catch(() => null);
-    return { status: response.status, ok: response.ok, data: json };
+    if (renew && (response.status === 401 || response.status === 403)) {
+      sessionRequest = undefined;
+      return requestDescription(payload, signal, false);
+    }
+    return { status: response.status, ok: response.ok, data: json, delay: retryDelay(response) };
+  }
+
+  async function requestWithRetry(payload, signal, onWait) {
+    for (let attempt = 0; ; attempt++) {
+      const pause = Math.max(0, retryNotBefore - Date.now());
+      if (pause > MAX_AUTOMATIC_RETRY_WAIT) return { status: 429, data: { retryable: true } };
+      if (pause) { onWait(); await waitToRetry(pause, signal); }
+      let result;
+      try {
+        const requestSignal = typeof AbortSignal.any === 'function'
+          ? AbortSignal.any([signal, AbortSignal.timeout(65000)]) : signal;
+        result = await requestDescription(payload, requestSignal);
+      } catch (error) {
+        if (signal.aborted || !epubMode) throw error;
+        result = { status: 0, data: { retryable: true } };
+      }
+      const alt = typeof result.data?.alt === 'string' ? result.data.alt.trim() : '';
+      if (!epubMode || (result.ok && usableEpubDescription(alt)) || result.data?.configured === false || result.data?.retryable === false) return result;
+      const retryable = result.ok || result.data?.retryable === true || [429, 502, 503, 504].includes(result.status);
+      if (!retryable) return result;
+      const delay = result.delay || (result.status === 429 ? 15000 : 0);
+      if (result.status === 429) retryNotBefore = Math.max(retryNotBefore, Date.now() + delay);
+      if (attempt >= DESCRIPTION_RETRY_DELAYS.length || delay > MAX_AUTOMATIC_RETRY_WAIT) return result;
+      onWait();
+      if (result.status !== 429) await waitToRetry(Math.max(delay, DESCRIPTION_RETRY_DELAYS[attempt]), signal);
+    }
   }
 
   function cancelAiDescription(node) {
@@ -414,12 +478,12 @@ export function showImageAltText({ document: doc = document, host, context = 'we
     if (aiResults.has(node)) return;
     const source = descriptionSource(node);
     const saved = source && sourceDescriptions.get(source);
-    if (epubMode && saved) {
+    if (epubMode && usableEpubDescription(saved)) {
       aiResults.set(node, { state: 'ready', text: saved });
       return;
     }
     if (notConfigured) {
-      const fallback = epubMode ? 'Image description unavailable.' : baseText.includes('Empty alt text')
+      const fallback = epubMode ? 'Image descriptions are not configured on this reader.' : baseText.includes('Empty alt text')
         ? 'Empty alt text — set GEMINI_API_KEY on server'
         : 'Alt text missing — set GEMINI_API_KEY on server';
       aiResults.set(node, { state: 'unconfigured', text: supplemental ? baseText : fallback });
@@ -437,7 +501,7 @@ export function showImageAltText({ document: doc = document, host, context = 'we
       const job = aiQueue.shift();
       if (!job.node.isConnected || aiJobs.get(job.node) !== job) continue;
       activeAiJobs.add(job);
-      runAiJob(job).finally(() => {
+      void runAiJob(job).finally(() => {
         activeAiJobs.delete(job);
         if (aiJobs.get(job.node) === job) aiJobs.delete(job.node);
         drainAiQueue();
@@ -451,35 +515,43 @@ export function showImageAltText({ document: doc = document, host, context = 'we
     const baseText = pending.baseText;
     try {
       if (notConfigured) {
-        const msg = epubMode ? 'Image description unavailable.' : baseText.includes('Empty alt text')
+        const msg = epubMode ? 'Image descriptions are not configured on this reader.' : baseText.includes('Empty alt text')
           ? 'Empty alt text — set GEMINI_API_KEY on server'
           : 'Alt text missing — set GEMINI_API_KEY on server';
         aiResults.set(node, { state: 'unconfigured', text: pending.supplemental ? baseText : msg });
         scan();
         return;
       }
-      const raster = await rasterizeImage(node, doc, controller.signal, { allowGif: !epubMode });
+      const raster = await rasterizeImage(node, doc, controller.signal, rasterOptions);
       if (!current()) return;
       const hash = await hashPayload(raster.data, view.crypto);
-      const hashKey = epubMode ? `epub-cloud-v2:${hash}` : hash;
+      const hashKey = epubMode ? EPUB_CACHE_PREFIX + hash : hash;
       if (!current()) return;
       if (prefetch && prefetch.source === descriptionSource(node)) await prefetch.result;
       if (!current()) return;
       const cachedAlt = readAiCache(hashKey);
-      if (cachedAlt) {
+      if (cachedAlt && (!epubMode || usableEpubDescription(cachedAlt))) {
         rememberSource(node, cachedAlt);
         aiResults.set(node, { state: 'ready', text: cachedAlt });
         scan();
         return;
       }
-      const result = await requestDescription({
-        mimeType: raster.mimeType,
-        data: raster.data,
-        context: epubMode ? undefined : nearbyContextText(node),
-      }, controller.signal);
+      const onWait = () => {
+        if (!current()) return;
+        pending.text = 'Waiting to retry image description…';
+        scan();
+      };
+      let result = await requestWithRetry({
+        ...raster, context: epubMode ? undefined : nearbyContextText(node),
+      }, controller.signal, onWait);
+      if (epubMode && current() && [400, 413, 415].includes(result.status)) {
+        const normalized = await rasterizeImage(node, doc, controller.signal, { ...rasterOptions, useOriginal: false, reencode: true });
+        if (!current()) return;
+        if (normalized.data !== raster.data) result = await requestWithRetry(normalized, controller.signal, onWait);
+      }
       if (!current()) return;
-      if (result.ok && result.data?.alt) {
-        const alt = String(result.data.alt).trim();
+      const alt = typeof result.data?.alt === 'string' ? result.data.alt.trim() : '';
+      if (result.ok && alt && (!epubMode || usableEpubDescription(alt))) {
         writeAiCache(hashKey, alt);
         rememberSource(node, alt);
         aiResults.set(node, { state: 'ready', text: alt });
@@ -487,19 +559,20 @@ export function showImageAltText({ document: doc = document, host, context = 'we
       } else if (result.status === 503 && result.data?.configured === false) {
         notConfigured = true;
         notConfiguredMsg = result.data?.error || 'Set GEMINI_API_KEY on server.';
-        const msg = epubMode ? 'Image description unavailable.' : baseText.includes('Empty alt text')
+        const msg = epubMode ? 'Image descriptions are not configured on this reader.' : baseText.includes('Empty alt text')
           ? 'Empty alt text — set GEMINI_API_KEY on server'
           : 'Alt text missing — set GEMINI_API_KEY on server';
         aiResults.set(node, { state: 'unconfigured', text: pending.supplemental ? baseText : msg });
         onStatus?.(notConfiguredMsg);
       } else {
         const reason = result.data?.error || 'Could not describe image.';
-        aiResults.set(node, { state: 'error', text: pending.supplemental ? baseText : epubMode ? 'Image description unavailable.' : `${baseText} (${reason.slice(0, 80)})` });
+        aiResults.set(node, { state: 'error', text: pending.supplemental ? baseText : epubMode ? 'Image description could not load. Retry in accessibility settings.' : `${baseText} (${reason.slice(0, 80)})` });
+        if (epubMode) onStatus?.('An image description could not load. Use Retry image descriptions.');
       }
       scan();
     } catch (err) {
       if (!current() || err?.name === 'AbortError') return;
-      aiResults.set(node, { state: 'error', text: epubMode && !pending.supplemental ? 'Image description unavailable.' : baseText });
+      aiResults.set(node, { state: 'error', text: epubMode && !pending.supplemental ? 'Image pixels could not be read. Retry in accessibility settings.' : baseText });
       scan();
     }
   }
@@ -531,7 +604,7 @@ export function showImageAltText({ document: doc = document, host, context = 'we
       const image = nextPage && [...nextPage.querySelectorAll('img')].find(node => {
         if (node.closest('[hidden],[inert],[data-uaw-ignore]') || !/^data:image\//i.test(descriptionSource(node) || '')) return false;
         const info = getImageInfo(node);
-        return info.kind === 'missing' || (enrichAuthoredLabels && needsEpubDescription(node, info));
+        return info.kind !== 'decorative';
       });
       if (!image) return;
       const job = { source: descriptionSource(image), controller: new AbortController() };
@@ -539,11 +612,11 @@ export function showImageAltText({ document: doc = document, host, context = 'we
       job.result = (async () => {
         const preload = image.cloneNode(false);
         preload.loading = 'eager';
-        const raster = await rasterizeImage(preload, doc, job.controller.signal, { allowGif: false });
-        const hashKey = `epub-cloud-v2:${await hashPayload(raster.data, view.crypto)}`;
-        if (readAiCache(hashKey)) return;
+        const raster = await rasterizeImage(preload, doc, job.controller.signal, rasterOptions);
+        const hashKey = EPUB_CACHE_PREFIX + await hashPayload(raster.data, view.crypto);
+        if (usableEpubDescription(readAiCache(hashKey))) return;
         const response = await requestDescription({ ...raster, prefetch: true }, job.controller.signal);
-        if (response.ok && response.data?.alt?.trim()) {
+        if (response.ok && typeof response.data?.alt === 'string' && usableEpubDescription(response.data.alt)) {
           writeAiCache(hashKey, response.data.alt.trim());
           rememberSource(image, response.data.alt.trim());
         }
@@ -558,6 +631,16 @@ export function showImageAltText({ document: doc = document, host, context = 'we
     prefetchAttempted = false;
     if (!prefetch || ![...contentRoot.querySelectorAll('img')].some(image => descriptionSource(image) === prefetch.source)) {
       cancelPrefetch();
+    }
+    scan();
+  }
+
+  function retryImageDescriptions() {
+    notConfigured = false;
+    sessionRequest = undefined;
+    for (const node of labels.keys()) {
+      const state = aiResults.get(node)?.state;
+      if (state === 'error' || state === 'unconfigured') aiResults.delete(node);
     }
     scan();
   }
@@ -602,7 +685,12 @@ export function showImageAltText({ document: doc = document, host, context = 'we
       const left = Math.max(4, rect.left + 4), right = Math.min(view.innerWidth - 4, rect.right - 4);
       const top = Math.max(minTop, rect.top + (docMode ? 6 : 4)), bottom = Math.min(view.innerHeight - 4, rect.bottom - 4);
       if (right - left < 16 || bottom - top < 16) { setStyle(label, { display: 'none' }); continue; }
-      if (docMode) {
+      if (epubMode && entry.variant === 'ai') {
+        // Give short images enough room to show the complete generated caption.
+        const width = Math.min(420, Math.max(180, right - left), view.innerWidth - left - 4);
+        setStyle(label, { display: 'block', left: `${left}px`, width: `${width}px`, 'max-height': `${view.innerHeight - minTop - 4}px` });
+        setStyle(label, { top: `${Math.max(minTop, Math.min(top, view.innerHeight - label.offsetHeight - 4))}px` });
+      } else if (docMode) {
         const availableWidth = Math.min(420, Math.max(Math.min(180, view.innerWidth - left - 4), right - left));
         const maxHeight = Math.min(96, Math.max(Math.min(44, view.innerHeight - top - 4), bottom - top));
         setStyle(label, { display: 'block', left: `${left}px`, top: `${top}px`, width: `${availableWidth}px`, 'max-height': `${maxHeight}px` });
@@ -661,7 +749,7 @@ export function showImageAltText({ document: doc = document, host, context = 'we
       }
       const rect = node.getBoundingClientRect?.();
       const info = getImageInfo(node, rect);
-      const supplemental = enrichAuthoredLabels && needsEpubDescription(node, info);
+      const supplemental = generateEpubDescriptions && info.kind === 'described';
       if (info.kind !== 'missing' && !supplemental) cancelAiDescription(node);
       const altAttr = node.getAttribute('alt');
       const checkDeferred = !isDecorative(node) && node.localName?.toLowerCase() === 'img' && altAttr !== null && altAttr.trim() === '' && node.getAttribute('data-ae-missing-alt') !== 'true' && info.kind === 'decorative';
@@ -691,7 +779,7 @@ export function showImageAltText({ document: doc = document, host, context = 'we
       const ai = !info.checkDeferred && (info.kind === 'missing' || info.supplemental) ? aiResults.get(image) : null;
       const variant = ai?.state === 'ready' ? 'ai' : ai?.state === 'loading' ? 'loading' : info.kind === 'missing' ? 'missing' : 'described';
       const statusAttr = variant === 'ai' || variant === 'loading' ? variant : info.kind;
-      const text = ai?.text || info.text;
+      const text = info.supplemental && ai?.state !== 'ready' ? info.text : ai?.text || info.text;
       let entry = labels.get(image);
       if (!entry) {
         const el = doc.createElement('span');
@@ -743,6 +831,7 @@ export function showImageAltText({ document: doc = document, host, context = 'we
   });
   observer.observe(doc.body, { childList: true, characterData: epubMode, subtree: true, attributes: true, attributeFilter: ['src', 'srcset', 'sizes', 'alt', 'aria-label', 'aria-labelledby', 'aria-description', 'aria-describedby', 'id', 'title', 'role', 'aria-hidden', 'hidden', 'data-ae-missing-alt', 'data-epub-alt-src', 'data-epub-caption'] });
   doc.addEventListener('load', onLoad, true);
+  if (epubMode) host?.addEventListener('accessease:retry-image-descriptions', retryImageDescriptions);
   if (context === 'epub') contentRoot?.addEventListener('epubpagechange', onEpubPageChange);
   scan(); positionLabels();
   return () => {
@@ -753,6 +842,7 @@ export function showImageAltText({ document: doc = document, host, context = 'we
     aiQueue.length = 0;
     observer.disconnect();
     viewportObserver?.disconnect();
+    host?.removeEventListener('accessease:retry-image-descriptions', retryImageDescriptions);
     contentRoot?.removeEventListener('epubpagechange', onEpubPageChange);
     doc.removeEventListener('load', onLoad, true);
     view.cancelAnimationFrame(frame);

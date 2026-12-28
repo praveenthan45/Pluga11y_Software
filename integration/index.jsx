@@ -196,7 +196,8 @@ function SettingCard({id,title,active=false,children}) {
   if(visualToggle||toolToggle||assistToggle){
     const enabled=visualToggle?(['contrast','dark','light'].includes(id)?visual.theme===id:visual[id]):toolToggle?tools[id]:navin?.settings[assistToggle[0]][assistToggle[1]];
     const toggle=()=>{if(visualToggle)changeVisual(['contrast','dark','light'].includes(id)?{theme:enabled?'default':id}:{[id]:!enabled});else if(toolToggle)changeTool(id,!enabled);else if(id==='visuals')navin.actions.setVisualEnabled(!enabled);else navin.actions[assistToggle[0]==='forms'?'setForms':'setReader'](assistToggle[1],!enabled);};
-    const options=['readingGuide','readingMask','audioTranscripts','summary','steps','password','error-messages','screen-reader','visuals'].includes(id);
+    const options=['readingGuide','readingMask','audioTranscripts','summary','steps','password','error-messages','screen-reader','visuals'].includes(id)||
+      (id==='alt-text'&&activeContext==='epub');
     return <section className={`team-card direct-card${enabled?' active':''}`} data-team-card={id}>
       <div className="direct-card-header"><span className="team-icon" aria-hidden="true"><SettingIcon id={id}/></span><strong className="card-title">{title}</strong><button type="button" className="card-enable" role="switch" aria-label={title} aria-checked={Boolean(enabled)} onClick={toggle}><span className="card-switch-thumb" aria-hidden="true"/></button></div>
       <div className={`team-options direct-options${options&&enabled?'':' direct-options-hidden'}`}>{children}</div>
@@ -545,7 +546,12 @@ function UnifiedControls() {
     <Card id="liveCaptions" title="Live Captions" symbol="CC" active={tools.liveCaptions}><Toggle label="Live Captions" value={tools.liveCaptions} onChange={on=>changeTool('liveCaptions',on)}/><p className="team-description">Shows available video caption tracks and timed data-captions while media plays. No automatic speech transcription; embedded players manage their own captions.</p></Card>
     <Card id="simplifiedNav" title="Simplify Navigation" symbol="↳" active={tools.simplifiedNav}><Toggle label="Simplify Navigation" value={tools.simplifiedNav} onChange={on=>changeTool('simplifiedNav',on)}/><p className="team-description">Use Tab to move through the main content and section headings. Turn off to restore the original tab order.</p></Card>
     {createPortal(<MotionCards/>,settingsLayout.targetFor('reduce-motion'))}
-    {navinFeatures.filter(feature=>feature.id!=='flashing').map(({id,title,Panel})=>{if(id==='alt-text')return <Card key={id} id={id} title={title} active={tools[id]}/>;const Controls=consumerPanels[id]||Panel;return <Card key={id} id={id} title={title} active={navinAdjusted(id)}><Controls compact/></Card>;})}
+    {navinFeatures.filter(feature=>feature.id!=='flashing').map(({id,title,Panel})=>{
+      if(id==='alt-text')return <Card key={id} id={id} title={title} active={tools[id]}>{ctxName==='epub'&&
+        <button type="button" onClick={()=>base.host.dispatchEvent(new Event('accessease:retry-image-descriptions'))}>Retry image descriptions</button>}</Card>;
+      const Controls=consumerPanels[id]||Panel;
+      return <Card key={id} id={id} title={title} active={navinAdjusted(id)}><Controls compact/></Card>;
+    })}
     <AdditionalSettings settings={additional} onChange={changeAdditional} layout={settingsLayout} base={base}/>
     <Preferences contextKey={ctxName}/><ReadingOverlays/>
   </>;
