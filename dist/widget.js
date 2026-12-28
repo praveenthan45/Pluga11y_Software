@@ -863,7 +863,7 @@
   resumeVoiceNavigation();
   // Load the shared feature bundle relative to this script on any host website.
   const teamScript=document.createElement('script');
-  teamScript.src=new URL('team-features.js?v=epub-direct-captions',assetBase).href;
+  teamScript.src=new URL('team-features.js?v=epub-caption-service',assetBase).href;
   teamScript.async=true;teamScript.fetchPriority='low';
   teamScript.onerror=()=>status('Additional settings could not load. Check the widget asset files.');
   let teamRequested=false;

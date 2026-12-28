@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_MODEL, describeImageLocally, getLocalModelStatus } from './localAltText.mjs';
@@ -14,6 +15,8 @@ const MAX_CACHE_ENTRIES = 5000;
 const RATE_WINDOW_MS = 60 * 1000;
 const CLOUD_RATE_MAX_REQUESTS = 30;
 const ALLOWED_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+const require = createRequire(import.meta.url);
+const EPUB_PROVIDER_REQUIRED = 'Image descriptions need a vision provider. Set GEMINI_API_KEY on the live backend, then restart it.';
 const PROMPT =
   'Write concise, objective image alternative text (1 sentence, under 220 characters) for a blind screen-reader user reading a book or EPUB. ' +
   'Describe the visible subjects, actions, and any important visible text (such as signs, titles, or spelling words). ' +
@@ -32,6 +35,38 @@ let cacheLoading;
 let cacheSaving = Promise.resolve();
 let envLoading;
 let geminiPrefetchActive = false;
+let localModelInstalled;
+
+function hasLocalModelRuntime() {
+  if (localModelInstalled === undefined) {
+    try {
+      require.resolve('@huggingface/transformers');
+      localModelInstalled = true;
+    } catch {
+      localModelInstalled = false;
+    }
+  }
+  return localModelInstalled;
+}
+
+function epubProviderStatus(cfg) {
+  if (cfg.provider === 'gemini' && cfg.apiKey) return { configured: true, provider: 'gemini', model: cfg.geminiModel };
+  if (cfg.openAIApiKey) return { configured: true, provider: 'openai', model: cfg.openAIModel };
+  if (cfg.provider === 'local' && hasLocalModelRuntime()) return { configured: true, provider: 'local', model: cfg.localModel };
+  return { configured: false, provider: cfg.provider, code: 'caption_provider_not_configured', error: EPUB_PROVIDER_REQUIRED };
+}
+
+function captionProviderFailure(status, keyRejected = false) {
+  if (keyRejected || [401, 402, 403].includes(status)) return {
+    code: 'caption_provider_rejected',
+    error: 'The image description provider rejected the live server credentials or access. Check its API key, restrictions and billing.',
+  };
+  if (status === 404) return {
+    code: 'caption_model_unavailable',
+    error: 'The image description model is unavailable. Check the vision model configured on the live backend.',
+  };
+  return null;
+}
 
 function cacheFilePath() {
   const base = process.env.PLATFORM_DATA_DIR || fileURLToPath(new URL('../.local/', import.meta.url));
@@ -91,8 +126,9 @@ async function loadDotEnv() {
 
 async function getConfig() {
   const loaded = await (envLoading ??= loadDotEnv());
-  const apiKey = (process.env.GEMINI_API_KEY || loaded.GEMINI_API_KEY || '').trim();
-  const rawProvider = (process.env.ALT_TEXT_PROVIDER || loaded.ALT_TEXT_PROVIDER || (apiKey ? 'gemini' : 'local')).trim().toLowerCase();
+  const apiKey = (process.env.GEMINI_API_KEY ?? loaded.GEMINI_API_KEY ?? '').trim();
+  const configuredProvider = (process.env.ALT_TEXT_PROVIDER ?? loaded.ALT_TEXT_PROVIDER ?? '').trim().toLowerCase();
+  const rawProvider = configuredProvider || (apiKey ? 'gemini' : 'local');
   const provider = rawProvider === 'gemini' ? 'gemini' : 'local';
   const localModel = (process.env.LOCAL_ALT_MODEL || loaded.LOCAL_ALT_MODEL || DEFAULT_MODEL).trim();
   const rawModel = (process.env.GEMINI_MODEL || loaded.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
@@ -264,12 +300,22 @@ async function describeEpubImage(req, res, json, cfg, authKind, bytes, mimeType,
     const result = await captioner.generate({ bytes, mimeType, context: {}, signal: controller.signal });
     if (res.destroyed) return;
     const alt = cleanWebAltText(directEpubDescription(result?.suggestion));
-    if (!alt) return describeLocalEpub(req, res, json, cfg, authKind, bytes, mimeType, false);
+    if (!alt) {
+      if (hasLocalModelRuntime()) return describeLocalEpub(req, res, json, cfg, authKind, bytes, mimeType, false);
+      return json(res, 502, { ok: false, retryable: true, error: 'The vision model returned no usable image description.' });
+    }
     remember(hashKey, alt);
     return json(res, 200, { ok: true, alt, provider, model, cached: false });
   } catch (error) {
     if (res.destroyed) return;
-    return describeLocalEpub(req, res, json, cfg, authKind, bytes, mimeType, false);
+    if (hasLocalModelRuntime()) return describeLocalEpub(req, res, json, cfg, authKind, bytes, mimeType, false);
+    const status = Number(/^provider-status-(\d+)$/.exec(error?.message || '')?.[1]);
+    const setupError = captionProviderFailure(status);
+    return json(res, status === 429 ? 429 : 502, {
+      ok: false,
+      retryable: !setupError,
+      ...(setupError || { error: status === 429 ? 'Image description quota reached. Please try again shortly.' : 'The vision provider could not describe this image. Please retry.' }),
+    });
   } finally {
     res.off?.('close', disconnect);
   }
@@ -280,6 +326,9 @@ async function describeLocalEpub(req, res, json, cfg, authKind, bytes, mimeType,
   const hashKey = `scene-v4:local:${model}:${createHash('sha256').update(bytes).digest('hex')}`;
   const cached = directEpubDescription(cache.get(hashKey));
   if (cached) return json(res, 200, { ok: true, alt: cached, provider: 'local', model, cached: true });
+  if (!hasLocalModelRuntime()) return json(res, 503, {
+    ok: false, configured: false, retryable: false, code: 'caption_provider_not_configured', error: EPUB_PROVIDER_REQUIRED,
+  });
   if (prefetch && authKind !== 'admin') return json(res, 202, { ok: false, deferred: true });
   if (res.destroyed) return;
   try {
@@ -336,7 +385,12 @@ export async function handleAltText(req, res, pathname, { current, sameOrigin, j
       res.setHeader('Access-Control-Allow-Origin', new URL(req.headers.origin).origin);
       res.setHeader('Vary', 'Origin');
     }
-    return json(res, hasAdminSession ? 403 : 401, { error: hasAdminSession ? 'Request rejected.' : 'Sign in or provide a valid EPUB key.' });
+    const originRejected = hasAdminSession && !sameOrigin(req);
+    return json(res, hasAdminSession ? 403 : 401, {
+      code: originRejected ? 'caption_origin_mismatch' : 'caption_auth_required',
+      error: originRejected ? 'The caption request origin does not match PUBLIC_ORIGIN on the backend.'
+        : hasAdminSession ? 'Reload the reader to renew the image description session.' : 'Sign in or provide a valid EPUB key.',
+    });
   }
   if (authKind !== 'admin') res.setHeader('Access-Control-Expose-Headers', 'Retry-After');
 
@@ -344,12 +398,7 @@ export async function handleAltText(req, res, pathname, { current, sameOrigin, j
   const cfg = await getConfig();
 
   if (pathname === '/api/alt-text/status' && req.method === 'GET') {
-    const epub = {
-      configured: true,
-      provider: cfg.provider === 'gemini' ? 'gemini' : cfg.openAIApiKey ? 'openai' : 'local',
-      model: cfg.provider === 'gemini' ? cfg.geminiModel : cfg.openAIApiKey ? cfg.openAIModel : cfg.localModel,
-    };
-    if (epub.provider === 'gemini') epub.configured = Boolean(cfg.apiKey);
+    const epub = epubProviderStatus(cfg);
     if (cfg.provider === 'local') {
       const localStatus = getLocalModelStatus(cfg.localModel);
       return json(res, 200, {
@@ -457,6 +506,9 @@ export async function handleAltText(req, res, pathname, { current, sameOrigin, j
     : null;
   if (!cfg.apiKey) {
     if (epubFallback) return epubFallback();
+    if (epub) return json(res, 503, {
+      ok: false, configured: false, retryable: false, code: 'caption_provider_not_configured', error: EPUB_PROVIDER_REQUIRED,
+    });
     return json(res, 503, {
       ok: false,
       configured: false,
@@ -512,12 +564,15 @@ export async function handleAltText(req, res, pathname, { current, sameOrigin, j
       if (epubFallback) return epubFallback();
       const upstreamDelay = response.headers.get('Retry-After');
       if (upstreamDelay) res.setHeader('Retry-After', upstreamDelay);
+      const details = data?.error?.details;
+      const keyRejected = Array.isArray(details) && details.some(detail => detail?.reason === 'API_KEY_INVALID');
+      const setupError = epub && captionProviderFailure(response.status, keyRejected);
       return json(res, response.status === 429 ? 429 : 502, {
         ok: false,
-        retryable: response.status === 429 || response.status >= 500,
-        error: response.status === 429
-          ? 'Gemini API rate limit reached. Please retry shortly.'
-          : `Gemini request failed (${response.status}).`,
+        retryable: !setupError && (response.status === 429 || response.status >= 500),
+        ...(setupError || {
+          error: response.status === 429 ? 'Gemini API rate limit reached. Please retry shortly.' : `Gemini request failed (${response.status}).`,
+        }),
       });
     }
 

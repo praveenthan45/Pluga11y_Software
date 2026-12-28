@@ -102,6 +102,21 @@ test('EPUB image requests use the shared web vision provider and its own cache',
   assert.equal((await request()).cached, true, 'the visible page can reuse the prefetched description');
   process.env.OPENAI_API_KEY = '';
   process.env.GEMINI_MODEL = 'fixture-gemini-uncached-model';
+  process.env.GEMINI_API_KEY = '';
+  const unconfigured = await request();
+  assert.equal(unconfigured.status, 503);
+  assert.equal(unconfigured.code, 'caption_provider_not_configured');
+  assert.equal(unconfigured.retryable, false);
+  process.env.GEMINI_API_KEY = 'fixture-gemini-key';
+  upstream.mock.mockImplementation(async () => Response.json({
+    error: { details: [{ reason: 'API_KEY_INVALID' }], message: 'private upstream details' },
+  }, { status: 400 }));
+  const rejected = await request();
+  assert.equal(rejected.code, 'caption_provider_rejected');
+  assert.equal(rejected.retryable, false);
+  assert.doesNotMatch(JSON.stringify(rejected), /private upstream details/);
+  upstream.mock.mockImplementation(async () => Response.json({}, { status: 404 }));
+  assert.equal((await request()).code, 'caption_model_unavailable');
   upstream.mock.mockImplementation(async () => Response.json({}, { status: 429, headers: { 'Retry-After': '7' } }));
   assert.equal((await request()).retryable, true);
   process.env.OPENAI_API_KEY = 'fixture-openai-key';
