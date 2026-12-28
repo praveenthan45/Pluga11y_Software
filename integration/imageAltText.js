@@ -293,6 +293,34 @@ export function showImageAltText({ document: doc = document, host, context = 'we
     return /^\d+(?:\.\d+)?$/.test(header) ? Number(header) * 1000 : Math.max(0, (Date.parse(header) || 0) - Date.now());
   }
 
+  function captionFailure(result) {
+    if (!epubMode) return '';
+    if (result.status === 401 || result.data?.code === 'caption_auth_required') {
+      return 'Sign in again to load descriptions, or reconnect the embedded reader.';
+    }
+    if (result.status === 403 || result.data?.code === 'caption_origin_mismatch') {
+      return 'Image description access is blocked. Check the live reader origin.';
+    }
+    if (result.data?.configured === false) return 'Image descriptions need a vision API key on the live backend.';
+    switch (result.data?.code) {
+      case 'caption_api_missing': return 'The image description API is missing from this reader.';
+      case 'caption_provider_rejected': return 'The vision provider rejected the live backend’s access. Check its API key and billing.';
+      case 'caption_model_unavailable': return 'The configured vision model is unavailable. Check the live backend’s model setting.';
+      default: return '';
+    }
+  }
+
+  async function captionResponse(response, session = false) {
+    const data = await response.json().catch(() => null);
+    if (epubMode && (
+      response.status === 404 || response.status === 405 ||
+      (response.ok && (!data || (session && !data.csrf)))
+    )) {
+      return { status: 502, ok: false, data: { code: 'caption_api_missing', retryable: false } };
+    }
+    return { status: response.status, ok: response.ok, data, delay: retryDelay(response) };
+  }
+
   function waitToRetry(ms, signal) {
     return new Promise((resolve, reject) => {
       if (signal.aborted) { reject(signal.reason); return; }
@@ -404,12 +432,11 @@ export function showImageAltText({ document: doc = document, host, context = 'we
         headers: { 'Content-Type': 'application/json', ...authHeaders },
         body,
       });
-      const json = await response.json().catch(() => null);
       if (renew && response.status === 401 && proxy.refreshRuntimeToken) {
         await proxy.refreshRuntimeToken();
         return requestDescription(payload, signal, false);
       }
-      return { status: response.status, ok: response.ok, data: json, delay: retryDelay(response) };
+      return captionResponse(response);
     }
     if (!sessionRequest) {
       sessionRequest = view.fetch('/api/auth/session', {
@@ -418,9 +445,8 @@ export function showImageAltText({ document: doc = document, host, context = 'we
         signal: abortController && typeof AbortSignal.any === 'function'
           ? AbortSignal.any([abortController.signal, AbortSignal.timeout(10000)]) : abortController?.signal,
       }).then(async response => {
-        if (!response.ok) return { ok: false, status: response.status, data: { error: 'Sign in required for image descriptions.' } };
-        const session = await response.json().catch(() => ({}));
-        return { ok: true, csrf: session.csrf || '' };
+        const result = await captionResponse(response, true);
+        return result.ok ? { ok: true, csrf: result.data?.csrf || '' } : result;
       }).catch(error => {
         sessionRequest = undefined;
         throw error;
@@ -439,12 +465,12 @@ export function showImageAltText({ document: doc = document, host, context = 'we
       headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': session.csrf },
       body,
     });
-    const json = await response.json().catch(() => null);
-    if (renew && (response.status === 401 || response.status === 403)) {
+    const result = await captionResponse(response);
+    if (renew && (response.status === 401 || (response.status === 403 && result.data?.code !== 'caption_origin_mismatch'))) {
       sessionRequest = undefined;
       return requestDescription(payload, signal, false);
     }
-    return { status: response.status, ok: response.ok, data: json, delay: retryDelay(response) };
+    return result;
   }
 
   async function requestWithRetry(payload, signal, onWait) {
@@ -490,8 +516,8 @@ export function showImageAltText({ document: doc = document, host, context = 'we
       aiResults.set(node, { state: 'ready', text: saved });
       return;
     }
-    if (notConfigured) {
-      const fallback = epubMode ? 'Image descriptions are not configured on this reader.' : baseText.includes('Empty alt text')
+    if (notConfigured && !epubMode) {
+      const fallback = baseText.includes('Empty alt text')
         ? 'Empty alt text — set GEMINI_API_KEY on server'
         : 'Alt text missing — set GEMINI_API_KEY on server';
       aiResults.set(node, { state: 'unconfigured', text: supplemental ? baseText : fallback });
@@ -522,8 +548,8 @@ export function showImageAltText({ document: doc = document, host, context = 'we
     const current = () => !disposed && node.isConnected && aiResults.get(node) === pending && imageSourceKey(node) === source;
     const baseText = pending.baseText;
     try {
-      if (notConfigured) {
-        const msg = epubMode ? 'Image descriptions are not configured on this reader.' : baseText.includes('Empty alt text')
+      if (notConfigured && !epubMode) {
+        const msg = baseText.includes('Empty alt text')
           ? 'Empty alt text — set GEMINI_API_KEY on server'
           : 'Alt text missing — set GEMINI_API_KEY on server';
         aiResults.set(node, { state: 'unconfigured', text: pending.supplemental ? baseText : msg });
@@ -545,6 +571,11 @@ export function showImageAltText({ document: doc = document, host, context = 'we
         scan();
         return;
       }
+      if (epubMode && notConfigured) {
+        aiResults.set(node, { state: 'unconfigured', text: pending.supplemental ? baseText : notConfiguredMsg });
+        scan();
+        return;
+      }
       const onWait = () => {
         if (!current()) return;
         pending.text = 'Waiting to retry image description…';
@@ -561,23 +592,27 @@ export function showImageAltText({ document: doc = document, host, context = 'we
       if (!current()) return;
       const output = typeof result.data?.alt === 'string' ? result.data.alt.trim() : '';
       const alt = epubMode ? usableEpubDescription(output) : output;
+      const failure = captionFailure(result);
       if (result.ok && alt) {
         writeAiCache(hashKey, alt);
         rememberSource(node, alt);
         aiResults.set(node, { state: 'ready', text: alt });
         onStatus?.(`Image description added: ${alt}`);
-      } else if (result.status === 503 && result.data?.configured === false) {
+      } else if (failure || (result.status === 503 && result.data?.configured === false)) {
         notConfigured = true;
-        notConfiguredMsg = result.data?.error || 'Set GEMINI_API_KEY on server.';
-        const msg = epubMode ? 'Image descriptions are not configured on this reader.' : baseText.includes('Empty alt text')
+        notConfiguredMsg = failure || result.data?.error || 'Set GEMINI_API_KEY on server.';
+        const msg = epubMode ? notConfiguredMsg : baseText.includes('Empty alt text')
           ? 'Empty alt text — set GEMINI_API_KEY on server'
           : 'Alt text missing — set GEMINI_API_KEY on server';
         aiResults.set(node, { state: 'unconfigured', text: pending.supplemental ? baseText : msg });
         onStatus?.(notConfiguredMsg);
       } else {
         const reason = result.data?.error || 'Could not describe image.';
-        aiResults.set(node, { state: 'error', text: pending.supplemental ? baseText : epubMode ? 'Image description could not load. Retry in accessibility settings.' : `${baseText} (${reason.slice(0, 80)})` });
-        if (epubMode) onStatus?.('An image description could not load. Use Retry image descriptions.');
+        const epubMessage = result.status === 429 ? 'Image description limit reached. Wait, then retry in accessibility settings.'
+          : result.status === 413 ? 'The server rejected this image size. Try again or ask the reader administrator.'
+            : 'Image description could not load. Retry in accessibility settings.';
+        aiResults.set(node, { state: 'error', text: pending.supplemental ? baseText : epubMode ? epubMessage : `${baseText} (${reason.slice(0, 80)})` });
+        if (epubMode) onStatus?.(epubMessage);
       }
       scan();
     } catch (err) {
@@ -648,6 +683,7 @@ export function showImageAltText({ document: doc = document, host, context = 'we
 
   function retryImageDescriptions() {
     notConfigured = false;
+    notConfiguredMsg = '';
     sessionRequest = undefined;
     for (const node of labels.keys()) {
       const state = aiResults.get(node)?.state;

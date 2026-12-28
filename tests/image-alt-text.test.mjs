@@ -105,6 +105,45 @@ test('turning to a prepared EPUB image reuses its in-flight description', async 
   }
 });
 
+test('EPUB can retry after a deployed caption endpoint returns a website page', async () => {
+  const dom = new JSDOM('<div id="widget"></div><main><img src="data:image/png;base64,cHJveHktcm91dGluZw=="></main>', {
+    pretendToBeVisual: true, url: 'https://reader.example',
+  });
+  const { window } = dom;
+  const doc = window.document;
+  const host = doc.getElementById('widget');
+  const main = doc.querySelector('main');
+  const calls = [];
+  const messages = [];
+  let repaired = false;
+  window.fetch = async (url, options) => {
+    calls.push(url);
+    if (url === '/api/auth/session') {
+      return repaired ? Response.json({ csrf: 'test' }) : new Response('<html>Home</html>', {
+        headers: { 'Content-Type': 'text/html' },
+      });
+    }
+    assert.equal(options.headers['X-CSRF-Token'], 'test');
+    return Response.json({ alt: 'Two children walk beside a garden fence.' });
+  };
+  const stop = showImageAltText({ document: doc, context: 'epub', contentRoot: main, host, onStatus: text => messages.push(text) });
+  const waitFor = async predicate => {
+    for (let i = 0; i < 100 && !predicate(); i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.ok(predicate());
+  };
+  try {
+    await waitFor(() => messages.some(text => text.includes('API is missing')));
+    assert.deepEqual(calls, ['/api/auth/session']);
+    repaired = true;
+    host.dispatchEvent(new window.Event('accessease:retry-image-descriptions'));
+    await waitFor(() => main.querySelector('img').getAttribute('aria-label')?.includes('garden fence'));
+    assert.deepEqual(calls, ['/api/auth/session', '/api/auth/session', '/api/alt-text/generate']);
+  } finally {
+    stop();
+    window.close();
+  }
+});
+
 test('the API-key widget skips offscreen EPUB images and cancels work when the visible page changes', async () => {
   const dom = new JSDOM('<main><img src="data:image/png;base64,cGFnZS0x"><img src="data:image/png;base64,cGFnZS0y"></main>', {
     pretendToBeVisual: true, url: 'https://reader.example',
