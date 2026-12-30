@@ -7,11 +7,12 @@
   <link rel="icon" href="/pluga11y-icon.svg?v=20261106-clean" type="image/svg+xml">
   <link rel="stylesheet" href="/site-palette.css?v=pluga11y-purple">
   <link rel="stylesheet" href="/brand.css?v=20261106-clean">
-  <link rel="stylesheet" href="/pdf-epub-reader.css?v=20261224-nocrop">
-  <script src="/epub-parser.js?v=20261224-100mb" defer></script>
-  <script src="/pdf-epub-reader.js?v=epub-stable-formatting" defer></script>
+  <link rel="stylesheet" href="/pdf-epub-reader.css?v=epub-book-tools">
+  <script src="/epub-parser.js?v=epub-book-formats" defer></script>
+  <script src="/epub-reader-tools.js?v=epub-book-tools" defer></script>
+  <script src="/pdf-epub-reader.js?v=epub-reset-on-reupload" defer></script>
   <script src="/pdf-epub-reader-config.js" defer></script>
-  <script src="/widget.js?v=epub-caption-service" defer></script>
+  <script src="/widget.js?v=prefs-profiles-v2" defer></script>
 </head>
 <body>
   <header class="reader-topbar" data-uaw-ignore data-simple-ignore>
@@ -56,6 +57,41 @@
         <p id="upload-status" class="upload-status" role="status" aria-live="polite"></p>
       </section>
 
+      <section class="sidebar-panel reader-book-tools" id="reader-book-tools" aria-labelledby="reader-book-tools-title" hidden>
+        <h2 id="reader-book-tools-title">Book tools</h2>
+        <details>
+          <summary>Book details</summary>
+          <img id="reader-cover" class="reader-book-cover" hidden alt="Book cover">
+          <p id="reader-book-title"></p>
+          <p id="reader-book-author"></p>
+          <p id="reader-book-description"></p>
+        </details>
+        <form id="reader-search" role="search" aria-label="Search this book">
+          <label for="reader-search-query">Search this book</label>
+          <input id="reader-search-query" type="search" required maxlength="120">
+          <button type="submit" class="button secondary">Search</button>
+        </form>
+        <ol id="reader-search-results" class="reader-book-list"></ol>
+        <div class="reader-tool-buttons">
+          <button type="button" class="button secondary" id="reader-resume" hidden>Resume last position</button>
+          <button type="button" class="button secondary" id="reader-bookmark">Add bookmark</button>
+          <button type="button" class="button secondary" id="reader-fullscreen" hidden>Full screen</button>
+        </div>
+        <ul id="reader-bookmarks" class="reader-book-list" aria-label="Bookmarks"></ul>
+        <div id="reader-image-tools" hidden>
+          <label for="reader-image-choice">Images on this page</label>
+          <select id="reader-image-choice"></select>
+          <button type="button" class="button secondary" id="reader-image-preview">Preview image</button>
+        </div>
+        <div class="reader-tool-buttons">
+          <button type="button" class="button secondary" id="reader-read-page" hidden>Read page aloud</button>
+          <button type="button" class="button secondary" id="reader-play-book-audio" hidden>Play book narration</button>
+          <button type="button" class="button secondary" id="reader-pause-audio" hidden>Pause</button>
+          <button type="button" class="button secondary" id="reader-stop-audio" hidden>Stop</button>
+        </div>
+        <p id="reader-tools-status" role="status"></p>
+      </section>
+
       <section class="sidebar-panel" id="toc-panel" aria-labelledby="toc-heading" hidden>
         <div class="panel-row">
           <h2 id="toc-heading">Chapters</h2>
@@ -89,12 +125,13 @@
           <p class="paper-author" id="doc-author"></p>
         </header>
 
+        <a href="#reader-content" id="reader-skip" class="reader-skip" hidden data-uaw-ignore>Skip to EPUB content</a>
         <article id="reader-content" class="reader-content" hidden></article>
 
 <footer class="paper-footer" id="paper-footer" aria-label="Page navigation" data-uaw-ignore data-simple-ignore hidden>
           <button type="button" class="button secondary" id="reader-sidebar-toggle" aria-expanded="false" aria-controls="reader-sidebar" hidden>Contents</button>
           <button type="button" class="button secondary" id="prev-btn" aria-label="Previous page"><span aria-hidden="true">←</span><span class="turn-label">Previous</span></button>
-          <span class="position-label" role="status"><span id="position-label">Page 1 of 1</span><span id="part-label" class="part-label" hidden></span></span>
+          <span class="position-label" role="status"><span id="position-label">Page 1 of 1</span><span id="part-label" class="part-label" hidden></span><span id="reader-percent" class="part-label"></span></span>
           <button type="button" class="button secondary" id="reader-settings-toggle" aria-label="Reading settings" aria-expanded="false" aria-controls="reader-settings">Aa</button>
           <button type="button" class="button primary" id="next-btn" aria-label="Next page"><span class="turn-label">Next</span><span aria-hidden="true">→</span></button>
         </footer>
@@ -109,5 +146,16 @@
       </main>
     </div>
   </div>
+  <dialog id="reader-image-dialog" class="sidebar-panel reader-image-dialog" aria-labelledby="reader-image-title" data-uaw-ignore>
+    <h2 id="reader-image-title">Image preview</h2>
+    <div class="reader-tool-buttons">
+      <button type="button" class="button secondary" id="reader-image-smaller" aria-label="Zoom out on image">−</button>
+      <output id="reader-image-zoom" aria-live="polite">100%</output>
+      <button type="button" class="button secondary" id="reader-image-larger" aria-label="Zoom in on image">+</button>
+      <form method="dialog"><button type="submit" class="button secondary">Close</button></form>
+    </div>
+    <div class="reader-image-viewport" tabindex="0" aria-label="Zoomed image"><img id="reader-preview-img" alt=""></div>
+    <p id="reader-preview-description"></p>
+  </dialog>
 </body>
 </html>

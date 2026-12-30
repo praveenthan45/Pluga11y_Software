@@ -6,11 +6,15 @@ window.AccessEaseConfig = {
   ...(window.AccessEaseConfig || {}),
   context: window.Pluga11yReader?.getContext() || 'epub',
   contentRootSelector: '#reader-content',
+  preserveEpubAltText: true,
   onNavigate(direction) {
     return Boolean(window.Pluga11yReader?.step?.(direction));
   },
   shouldReloadOnReset() {
     return false;
+  },
+  onEpubSettingsReset() {
+    window.Pluga11yReader?.resetAppearance?.();
   },
   assist: {
     ...(window.AccessEaseConfig?.assist || {}),
