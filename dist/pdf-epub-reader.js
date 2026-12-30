@@ -21,6 +21,7 @@ window.addEventListener('load', () => { stripInjectedDemoChrome(); chromeObserve
   let epubPart = 0;
   let epubPages = [];
   let renderedPageCount = 0;
+  let renderedWidth = 0, renderedHeight = 0;
   let indexedEpub = null;
   let epubLinks = [];
   const readingDefaults = { size: 16, font: 'default', theme: 'default', layout: 'spread' };
@@ -29,6 +30,25 @@ window.addEventListener('load', () => { stripInjectedDemoChrome(); chromeObserve
   let defaultSizeAnchor = null;
   let readerDatabase;
   let readerInteracted = false;
+  const pageCache = new Map();
+  const bookFonts = new Set();
+  let preservedProgress = false;
+  let searchMatch;
+  const tools = window.Pluga11yEpubTools?.({
+    content: $('reader-content'), position: captureReadingAnchor, goTo: goToPosition,
+    followNarration(anchor) {
+      if (reading.layout !== 'scroll') {
+        const part = epubPages.findIndex(page => findAnchor(page, anchor));
+        if (part >= 0 && part !== epubPart) showEpubPart(part);
+      }
+      const scope = reading.layout === 'scroll' ? $('reader-content').querySelector(`[data-reader-chapter="${indices.epub}"]`) : $('reader-content').firstElementChild;
+      return findAnchor(scope, anchor);
+    },
+    getChapter: () => ({
+      section: docs.epub?.chapters[indices.epub],
+      element: reading.layout === 'scroll' ? $('reader-content').querySelector(`[data-reader-chapter="${indices.epub}"]`) : $('reader-content'),
+    }),
+  });
   const savedUploads = { epub: null };
   const epubSessionKey = 'accessease.reader.epub-session';
   let epubSessionId = '';
@@ -112,8 +132,11 @@ window.addEventListener('load', () => { stripInjectedDemoChrome(); chromeObserve
   function saveProgress(percent, index) {
     const key = progressKey();
     if (!key) return;
-    const part = currentMode === 'epub' ? epubPart : 0;
-    const offset = reading.layout === 'scroll' ? captureReadingAnchor().offset : undefined;
+    const { part, offset } = captureReadingAnchor();
+    const position = `${percent}% through book`;
+    if ($('reader-percent').textContent !== position) $('reader-percent').textContent = position;
+    if (preservedProgress && index === 0 && !part && !offset) return;
+    preservedProgress = false;
     try { localStorage.setItem(key, JSON.stringify({ percent, index, part, offset, updatedAt: Date.now() })); } catch { /* ignore */ }
   }
 
@@ -125,6 +148,7 @@ window.addEventListener('load', () => { stripInjectedDemoChrome(); chromeObserve
   function applyReadingPreferences() {
     const paper = $('reader-content').closest('.reader-paper');
     paper.dataset.readerTheme = reading.theme;
+    paper.dataset.readerTypeface = reading.font;
     paper.style.setProperty('--reader-font-size', `${reading.size}px`);
     const fonts = { default: 'inherit', serif: 'Georgia, "Times New Roman", serif', tamil: '"Nirmala UI", Latha, serif', sans: 'Arial, sans-serif' };
     paper.style.setProperty('--reader-font-family', fonts[reading.font]);
@@ -137,7 +161,11 @@ window.addEventListener('load', () => { stripInjectedDemoChrome(); chromeObserve
         if (button.tagName === 'BUTTON') button.setAttribute('aria-pressed', String(button.dataset[`reader${key[0].toUpperCase()}${key.slice(1)}`] === reading[key]));
       });
     }
-    try { sessionStorage.setItem('accessease.reader.appearance', JSON.stringify(reading)); } catch { /* Optional preferences. */ }
+    try {
+      const settings = JSON.stringify(reading);
+      localStorage.setItem('accessease.reader.appearance', settings);
+      sessionStorage.setItem('accessease.reader.appearance', settings);
+    } catch { /* Optional preferences. */ }
   }
 
   function pageOffset(part = epubPart) {
@@ -155,11 +183,19 @@ window.addEventListener('load', () => { stripInjectedDemoChrome(); chromeObserve
   }
 
   function captureReadingAnchor() {
-    if (reading.layout !== 'scroll') return { index: indices.epub, offset: pageOffset() };
+    if (reading.layout !== 'scroll') return { index: indices.epub, offset: pageOffset(), part: epubPart };
     const content = $('reader-content');
-    const top = content.getBoundingClientRect().top;
+    const bounds = content.getBoundingClientRect();
+    const top = bounds.top;
+    if (!bounds.height) return { index: indices.epub, offset: 0 };
     const chapters = [...content.querySelectorAll('.reader-scroll-chapter')];
-    const chapter = chapters.find(node => node.getBoundingClientRect().bottom > top + 1) || chapters.at(-1);
+    let low = 0, high = chapters.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (chapters[mid].getBoundingClientRect().bottom > top + 1) high = mid;
+      else low = mid + 1;
+    }
+    const chapter = chapters[Math.min(low, chapters.length - 1)];
     if (!chapter) return { index: indices.epub, offset: 0 };
     const walker = document.createTreeWalker(chapter, NodeFilter.SHOW_TEXT);
     const range = document.createRange();
@@ -203,6 +239,38 @@ window.addEventListener('load', () => { stripInjectedDemoChrome(); chromeObserve
     content.scrollTop += target.top - content.getBoundingClientRect().top;
   }
 
+  function chapterFlow(section, index) {
+    const flow = document.createElement('div');
+    flow.className = 'epub-page-flow';
+    flow.lang = section?.lang || docs.epub.metadata.language || '';
+    flow.dir = section?.dir || 'auto';
+    if (section?.style) flow.setAttribute('style', section.style);
+    if (section?.viewport) {
+      flow.classList.add('epub-fixed-flow');
+      flow.style.width = `${section.viewport.width}px`;
+      flow.style.height = `${section.viewport.height}px`;
+      flow.dataset.epubWidth = section.viewport.width;
+      flow.dataset.epubHeight = section.viewport.height;
+    } else if (/^(?:vertical|sideways)-/.test(flow.style.writingMode)) {
+      flow.classList.add('epub-vertical-flow');
+    }
+    flow.innerHTML = section?.html || '';
+    markEpubLinks(flow, index);
+    return flow;
+  }
+
+  function fitFixedPages() {
+    const scroll = reading.layout === 'scroll';
+    const root = $('reader-content');
+    for (const flow of root.querySelectorAll('.epub-fixed-flow')) {
+      const pane = flow.closest('.epub-spread-page, .reader-scroll-chapter') || root;
+      if (!pane.clientWidth || !root.clientHeight) continue;
+      const scale = Math.min(pane.clientWidth / Number(flow.dataset.epubWidth), scroll ? Infinity :
+        root.clientHeight / Number(flow.dataset.epubHeight), 1);
+      flow.style.zoom = String(scale);
+    }
+  }
+
   function renderScroll() {
     const content = $('reader-content');
     const chapters = docs.epub.chapters.map((section, index) => {
@@ -210,19 +278,18 @@ window.addEventListener('load', () => { stripInjectedDemoChrome(); chromeObserve
       chapter.className = 'reader-scroll-chapter';
       chapter.dataset.readerChapter = index;
       chapter.lang = section.lang || docs.epub.metadata.language || '';
-      chapter.dir = section.dir || 'ltr';
-      const flow = document.createElement('div');
-      flow.className = 'epub-page-flow';
-      flow.innerHTML = section.html || '';
-      markEpubLinks(flow, index);
-      chapter.append(flow);
+      chapter.dir = section.dir || 'auto';
+      chapter.append(chapterFlow(section, index));
       return chapter;
     });
     content.replaceChildren(...chapters);
     content.setAttribute('aria-label', 'Continuous EPUB article');
+    fitFixedPages();
     restoreScrollAnchor(readingAnchor || { index: indices.epub, offset: 0 });
     updatePager(chapters.length, indices.epub);
+    saveProgress(scrollPercent(), indices.epub);
     content.dispatchEvent(new Event('epubpagechange'));
+    tools?.update();
     requestAnimationFrame(refreshWidget);
   }
 
@@ -249,7 +316,61 @@ window.addEventListener('load', () => { stripInjectedDemoChrome(); chromeObserve
   }
 
   function stopActiveSpeech() {
-    try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
+    tools?.stop();
+    for (const media of $('reader-content').querySelectorAll('audio,video')) if (!media.paused) media.pause();
+    try {
+      if (window.AccessEase?.epubSpeech) window.AccessEase.epubSpeech.stop();
+      else window.speechSynthesis?.cancel();
+    } catch { /* Optional speech engine. */ }
+  }
+
+  function clearSearchMatch() {
+    window.CSS?.highlights?.delete('epub-find');
+    searchMatch?.classList.remove('epub-search-match');
+    searchMatch = null;
+  }
+
+  function showLocatedText(root, offset, length) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    let start;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!start && offset < node.length) {
+        range.setStart(node, offset);
+        start = node;
+        length += offset;
+      }
+      if (start && length <= node.length) {
+        range.setEnd(node, Math.max(0, length));
+        break;
+      }
+      if (start) { length -= node.length; range.setEnd(node, node.length); }
+      else offset -= node.length;
+    }
+    if (!start) return;
+    if (typeof window.Highlight === 'function') window.CSS?.highlights?.set('epub-find', new Highlight(range));
+    searchMatch = start.parentElement;
+    searchMatch.classList.add('epub-search-match');
+    searchMatch.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }
+
+  function goToPosition(anchor, matchLength = 0) {
+    if (!docs.epub?.chapters[anchor.index]) return;
+    stopActiveSpeech();
+    setContentsOpen(false);
+    clearSearchMatch();
+    defaultSizeAnchor = null;
+    indices.epub = anchor.index;
+    epubPart = anchor.part ?? 0;
+    const offset = Number.isInteger(anchor.offset) && anchor.offset >= 0 ? anchor.offset : 0;
+    readingAnchor = { index: anchor.index, offset, part: anchor.part };
+    render();
+    const content = $('reader-content');
+    if (matchLength) {
+      const root = reading.layout === 'scroll' ? content.querySelector(`[data-reader-chapter="${anchor.index}"]`) : content.firstElementChild;
+      if (root) showLocatedText(root, reading.layout === 'scroll' ? offset : offset - pageOffset(), matchLength);
+    }
+    content.focus({ preventScroll: true });
   }
 
   function syncReaderContext(mode) {
@@ -283,6 +404,7 @@ window.addEventListener('load', () => { stripInjectedDemoChrome(); chromeObserve
   }
 
   function visiblePageCount() {
+    if (docs.epub?.metadata.singlePage) return 1;
     return getComputedStyle($('reader-content')).getPropertyValue('--epub-page-count').trim() === '2' ? 2 : 1;
   }
 
@@ -313,6 +435,7 @@ window.addEventListener('load', () => { stripInjectedDemoChrome(); chromeObserve
     },
     step: stepSection,
     saveProgress,
+    resetAppearance,
     goToSection: idx => navigateTo(idx),
     getNavigationLinks: getEpubLinks,
     jumpToLink: jumpToEpubLink,
@@ -410,6 +533,27 @@ window.addEventListener('load', () => { stripInjectedDemoChrome(); chromeObserve
     if (locked && [$('upload-epub-btn'), $('empty-upload-btn')].includes(focused)) button.focus();
   }
 
+  function clearPersistedEpubAccessibilitySettings() {
+    for (const key of [
+      'accessease.epub.preferences.v1',
+      'accessease.epub.team.preferences.v2',
+      'accessease.epub.team.assist.v2.settings',
+    ]) {
+      try { localStorage.removeItem(key); } catch { /* Storage may be disabled. */ }
+    }
+  }
+
+  function resetEpubAccessibilitySettings() {
+    stopActiveSpeech();
+    Object.assign(reading, readingDefaults);
+    applyReadingPreferences();
+    try { window.AccessEase?.close?.(); } catch { /* widget optional */ }
+    try {
+      window.AccessEase?.reset?.({ reload: false, persistImmediately: true });
+    } catch { /* widget optional */ }
+    if (!window.AccessEaseTeam) clearPersistedEpubAccessibilitySettings();
+  }
+
   function closeEpub() {
     const epubRecord = pendingUpload?.kind === 'epub' ? pendingUpload.record : savedUploads.epub;
     if (epubRecord) {
@@ -431,6 +575,10 @@ window.addEventListener('load', () => { stripInjectedDemoChrome(); chromeObserve
     }
     if (currentMode !== 'epub' || !docs.epub) return;
     stopActiveSpeech();
+    tools?.clear();
+    docs.epub.dispose?.();
+    for (const font of bookFonts) document.fonts?.delete(font);
+    bookFonts.clear();
     docs.epub = null;
     readingAnchor = null;
     defaultSizeAnchor = null;
@@ -439,8 +587,11 @@ window.addEventListener('load', () => { stripInjectedDemoChrome(); chromeObserve
     epubPages = [];
     indexedEpub = null;
     epubLinks = [];
+    pageCache.clear();
+    clearSearchMatch();
     $('file-input').value = '';
     setContentsOpen(false);
+    resetEpubAccessibilitySettings();
     render();
     setStatus('EPUB closed.');
     $('upload-epub-btn').focus();
@@ -454,6 +605,8 @@ window.addEventListener('load', () => { stripInjectedDemoChrome(); chromeObserve
   function setContentsOpen(open) {
     $('reader-sidebar-toggle').setAttribute('aria-expanded', String(open));
     document.body.classList.toggle('epub-details-open', open);
+    if (open) tools?.update();
+    fitFixedPages();
   }
 
   function animateTurn(direction = 1) {
@@ -498,10 +651,12 @@ window.addEventListener('load', () => { stripInjectedDemoChrome(); chromeObserve
     if (!sections.length || !Number.isInteger(nextIndex)) return false;
     const clamped = Math.max(0, Math.min(sections.length - 1, nextIndex));
     if (reading.layout === 'scroll') {
+      if (clamped === indices.epub && direction !== undefined) return false;
       stopActiveSpeech();
       indices.epub = clamped;
       restoreScrollAnchor({ index: clamped, offset: 0 });
       updatePager(sections.length, clamped);
+      tools?.update();
       return true;
     }
     const prev = indices[currentMode] || 0;
@@ -577,20 +732,19 @@ window.addEventListener('load', () => { stripInjectedDemoChrome(); chromeObserve
   }
 
   function paginateEpub(section, content, sectionIndex = indices.epub) {
-    const flow = document.createElement('div');
-    flow.className = 'epub-page-flow';
-    flow.innerHTML = section?.html || '';
-    markEpubLinks(flow, sectionIndex);
-    for (const image of flow.querySelectorAll('img')) image.loading = 'eager';
+    const { width: contentWidth, height } = content.getBoundingClientRect();
+    const cacheKey = [sectionIndex, contentWidth, height, visiblePageCount(), reading.font, reading.size].join(':');
+    if (pageCache.has(cacheKey)) return pageCache.get(cacheKey);
+    const flow = chapterFlow(section, sectionIndex);
     for (const list of flow.querySelectorAll('ol')) {
       Array.from(list.children).filter(item => item.tagName === 'LI').forEach((item, i) => { item.value = list.start + i; });
     }
     const range = document.createRange();
-    const { width: contentWidth, height } = content.getBoundingClientRect();
     const gap = parseFloat(getComputedStyle(content).columnGap) || 0;
     const width = (contentWidth - gap * (visiblePageCount() - 1)) / visiblePageCount();
     const imageOnly = !flow.textContent.trim() && flow.querySelectorAll('img').length === 1;
-    if (!width || !height || imageOnly || typeof range.getClientRects !== 'function') return [flow];
+    if (!width || !height || section?.fixed || imageOnly || flow.classList.contains('epub-vertical-flow') ||
+        typeof range.getClientRects !== 'function') return [flow];
 
     // Measure the original text outside the widget's content scope. The visible DOM never participates in pagination.
     const probe = document.createElement('div');
@@ -599,8 +753,8 @@ window.addEventListener('load', () => { stripInjectedDemoChrome(); chromeObserve
     probe.setAttribute('data-uaw-ignore', '');
     probe.setAttribute('data-simple-ignore', '');
     probe.inert = true;
-    probe.dir = content.dir || 'ltr';
-    probe.lang = content.lang;
+    probe.dir = flow.dir;
+    probe.lang = flow.lang;
     probe.style.width = `${width}px`;
     probe.style.height = `${height}px`;
     probe.append(flow);
@@ -610,8 +764,7 @@ window.addEventListener('load', () => { stripInjectedDemoChrome(); chromeObserve
       const lineHeight = parseFloat(getComputedStyle(probe).lineHeight) || 0;
       probe.style.height = `${Math.max(lineHeight, height - lineHeight)}px`;
       const boundaries = epubPageBoundaries(flow, range);
-      if (boundaries.length === 2) return [flow];
-      return boundaries.slice(0, -1).map((start, i) => {
+      const pages = boundaries.length === 2 ? [flow] : boundaries.slice(0, -1).map((start, i) => {
         range.setStart(...start);
         range.setEnd(...boundaries[i + 1]);
         let fragment = range.cloneContents();
@@ -626,6 +779,9 @@ window.addEventListener('load', () => { stripInjectedDemoChrome(); chromeObserve
         page.append(fragment);
         return page;
       });
+      pageCache.set(cacheKey, pages);
+      if (pageCache.size > 8) pageCache.delete(pageCache.keys().next().value);
+      return pages;
     } finally {
       probe.remove();
     }
@@ -633,7 +789,9 @@ window.addEventListener('load', () => { stripInjectedDemoChrome(); chromeObserve
 
   function showEpubPart(part) {
     const content = $('reader-content');
+    clearSearchMatch();
     renderedPageCount = visiblePageCount();
+    ({ width: renderedWidth, height: renderedHeight } = content.getBoundingClientRect());
     epubPart = Math.min(Math.max(0, part), epubPages.length - 1);
     const spread = visiblePages();
     content.classList.toggle('is-image-page', visiblePageCount() === 1 && !epubPages[epubPart].textContent.trim() && epubPages[epubPart].querySelectorAll('img').length === 1);
@@ -647,12 +805,19 @@ window.addEventListener('load', () => { stripInjectedDemoChrome(); chromeObserve
       pane.classList.toggle('is-image-page', !page.textContent.trim() && page.querySelectorAll('img').length === 1);
       const chapter = docs.epub.chapters[position.index];
       pane.lang = chapter.lang || docs.epub.metadata.language || '';
-      pane.dir = chapter.dir || content.dir || 'ltr';
+      pane.dir = chapter.dir || 'auto';
+      pane.classList.toggle('epub-wide-content', page.classList.contains('epub-vertical-flow') || Boolean(page.querySelector('video, audio, table, math')));
       pane.append(page);
       return pane;
     });
     content.replaceChildren(...pages);
+    const ids = new Set();
+    for (const node of content.querySelectorAll('[id]')) {
+      if (ids.has(node.id)) node.removeAttribute('id');
+      else ids.add(node.id);
+    }
     content.scrollTop = 0;
+    fitFixedPages();
     const count = docs.epub.chapters.length;
     const index = indices.epub;
     updatePager(count, index, epubPart, epubPages.length);
@@ -662,39 +827,51 @@ window.addEventListener('load', () => { stripInjectedDemoChrome(); chromeObserve
       else $('part-label').textContent = `Parts ${epubPart + 1}–${last.part + 1} of ${epubPages.length}`;
     }
     $('next-btn').disabled = !adjacentPage(last, 1);
-    saveProgress(Math.round((index + (epubPart + 1) / epubPages.length) / count * 100), index);
+    saveProgress(Math.round((last.index + (last.part + 1) / last.pages.length) / count * 100), index);
     content.dispatchEvent(new Event('epubpagechange'));
+    tools?.update();
     requestAnimationFrame(refreshWidget);
   }
 
-  function followEpubLink(link) {
-    const doc = activeDoc();
-    const index = doc.chapters.findIndex(chapter => chapter.path === link.dataset.epubHref);
-    if (index < 0) return;
+  function findAnchor(root, value) {
+    let id = value;
+    try { id = decodeURIComponent(value); } catch { /* Accept literal IDs. */ }
+    return Array.from(root?.querySelectorAll?.('[data-epub-anchor], [id]') || [])
+      .find(element => element.getAttribute('data-epub-anchor') === id || element.id === id);
+  }
+
+  function openAnchor(index, hash = '') {
     const content = $('reader-content');
+    stopActiveSpeech();
+    clearSearchMatch();
+    defaultSizeAnchor = null;
+    setContentsOpen(false);
+    let target;
     if (reading.layout === 'scroll') {
+      indices.epub = index;
       const chapter = content.querySelector(`[data-reader-chapter="${index}"]`);
-      let hash = link.dataset.epubHash || '';
-      try { hash = decodeURIComponent(hash); } catch { /* Use the literal anchor. */ }
-      const target = hash ? chapter?.querySelector(`#${CSS.escape(hash)}`) : chapter;
-      target?.scrollIntoView({ block: 'start' });
-      return;
+      target = (hash && findAnchor(chapter, hash)) || chapter;
+      target?.scrollIntoView?.({ block: 'start' });
+      updatePager(docs.epub.chapters.length, index);
+    } else {
+      if (index !== indices.epub) navigateTo(index);
+      const part = hash ? epubPages.findIndex(page => findAnchor(page, hash)) : 0;
+      if (Math.max(0, part) !== epubPart) showEpubPart(Math.max(0, part));
+      target = hash && findAnchor(content.firstElementChild, hash);
     }
-    if (index !== indices.epub) navigateTo(index);
-    let hash = link.dataset.epubHash || '';
-    try { hash = decodeURIComponent(hash); } catch { /* Use the literal anchor. */ }
-    const selector = hash && `#${CSS.escape(hash)}`;
-    const part = selector ? epubPages.findIndex(page => page.querySelector(selector)) : 0;
-    if (part >= 0 && part !== epubPart) showEpubPart(part);
-    const target = selector && content.querySelector(selector);
     if (target) {
-      content.scrollTop += target.getBoundingClientRect().top - content.getBoundingClientRect().top;
+      for (let parent = target.parentElement; parent && parent !== content; parent = parent.parentElement) {
+        if (parent.tagName === 'DETAILS') parent.open = true;
+      }
+      target.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
       if (!target.hasAttribute('tabindex')) target.tabIndex = -1;
       target.focus({ preventScroll: true });
-    } else {
-      if (epubPart !== 0) showEpubPart(0);
-      content.focus({ preventScroll: true });
-    }
+    } else content.focus({ preventScroll: true });
+  }
+
+  function followEpubLink(link) {
+    const index = activeDoc().chapters.findIndex(chapter => chapter.path === link.dataset.epubHref);
+    if (index >= 0) openAnchor(index, link.dataset.epubHash);
   }
 
   function render({ animate = false, direction = 1 } = {}) {
@@ -714,10 +891,12 @@ window.addEventListener('load', () => { stripInjectedDemoChrome(); chromeObserve
     const epubOpen = doc?.kind === 'epub';
     document.body.classList.toggle('epub-open', epubOpen);
     content.classList.toggle('reader-scroll', reading.layout === 'scroll');
+    content.classList.toggle('epub-single-page', Boolean(doc?.metadata.singlePage));
     if (!epubOpen) setReadingSettingsOpen(false);
     syncUploadControls();
     $('drop-zone').hidden = epubOpen;
     $('reader-sidebar-toggle').hidden = !epubOpen;
+    $('reader-skip').hidden = !epubOpen;
     if (epubOpen) {
       content.tabIndex = 0;
       content.setAttribute('aria-label', 'Current EPUB page');
@@ -737,6 +916,7 @@ window.addEventListener('load', () => { stripInjectedDemoChrome(); chromeObserve
       auditPanel.hidden = true;
       $('doc-title').textContent = '';
       $('doc-author').textContent = '';
+      $('reader-percent').textContent = '';
       $('section-count').textContent = '0';
       $('toc-list').replaceChildren();
       $('audit-list').replaceChildren();
@@ -768,24 +948,28 @@ window.addEventListener('load', () => { stripInjectedDemoChrome(); chromeObserve
 
     // Keep the section buttons in place while paging so keyboard focus survives.
     $('toc-heading').textContent = 'Chapters';
-    $('section-count').textContent = String(sections.length);
+    const navigation = doc.toc?.length ? doc.toc : sections.map((item, index) => ({ label: item.title, index }));
+    $('section-count').textContent = String(navigation.length);
     const tocList = $('toc-list');
     if (tocDocument !== doc) {
       tocList.replaceChildren();
-      sections.forEach((item, i) => {
+      navigation.forEach((item, i) => {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'toc-item';
+        btn.dataset.readerChapter = item.index;
+        if (item.hash) btn.dataset.readerAnchor = item.hash;
         const num = document.createElement('span');
         num.className = 'toc-num';
         num.textContent = String(i + 1).padStart(2, '0');
         num.setAttribute('aria-hidden', 'true');
         const label = document.createElement('span');
-        label.textContent = item.title || `${epubOpen ? 'Chapter' : 'Page'} ${i + 1}`;
+        label.textContent = item.label || sections[item.index]?.title || `Chapter ${i + 1}`;
         btn.append(num, label);
         btn.addEventListener('click', () => {
-          navigateTo(i);
-          if (epubOpen) {
+          if (item.hash) openAnchor(item.index, item.hash);
+          else {
+            navigateTo(item.index);
             setContentsOpen(false);
             $('reader-sidebar-toggle').focus({ preventScroll: true });
           }
@@ -795,22 +979,19 @@ window.addEventListener('load', () => { stripInjectedDemoChrome(); chromeObserve
       renderAudit(doc.audit);
       tocDocument = doc;
     }
-    Array.from(tocList.children).forEach((button, index) => {
-      button.classList.toggle('active', index === idx);
-      button.setAttribute('aria-current', index === idx ? 'page' : 'false');
-    });
+    updateContentsPosition(idx);
 
     // Render current file section inside #reader-content ONLY, preserving lang/dir
     const section = sections[idx];
-    const lang = section?.lang || doc.metadata?.language || '';
-    const dir = section?.dir || '';
+    const lang = doc.metadata?.language || section?.lang || '';
+    const dir = doc.metadata?.direction || 'ltr';
     if (lang) content.setAttribute('lang', lang); else content.removeAttribute('lang');
     if (dir) content.setAttribute('dir', dir); else content.removeAttribute('dir');
     if (epubOpen) {
       if (reading.layout === 'scroll') renderScroll();
       else {
         epubPages = paginateEpub(section, content);
-        if (readingAnchor) epubPart = partForOffset(readingAnchor.offset);
+        if (readingAnchor) epubPart = readingAnchor.offset ? partForOffset(readingAnchor.offset) : readingAnchor.part || 0;
         showEpubPart(epubPart);
       }
       readingAnchor = null;
@@ -822,6 +1003,48 @@ window.addEventListener('load', () => { stripInjectedDemoChrome(); chromeObserve
       updatePager(sections.length, idx);
       requestAnimationFrame(refreshWidget);
     }
+  }
+
+  function updateContentsPosition(index) {
+    const buttons = [...$('toc-list').children];
+    const active = buttons.find(button => Number(button.dataset.readerChapter) === index);
+    for (const button of buttons) {
+      button.classList.toggle('active', button === active);
+      button.setAttribute('aria-current', button === active ? 'page' : 'false');
+    }
+  }
+
+  function loadEmbeddedFonts(doc) {
+    if (!document.fonts || typeof window.FontFace !== 'function') return;
+    const seen = new Set();
+    const pending = [];
+    for (const chapter of doc.chapters) {
+      for (const { family, url, weight, style } of chapter.fonts || []) {
+        const signature = [family, url, weight, style].join('|');
+        if (seen.has(signature)) continue;
+        seen.add(signature);
+        try {
+          const face = new FontFace(family, `url("${url}")`, { weight: weight || 'normal', style: style || 'normal' });
+          document.fonts.add(face);
+          bookFonts.add(face);
+          // Let the browser load faces on demand and register any reflow after it does.
+          pending.push(face.loaded);
+        } catch { /* Unsupported font or descriptors: retain the browser fallback. */ }
+      }
+    }
+    if (pending.length) void Promise.race(pending.map(face => face.catch(() => null))).then(() => {
+      if (docs.epub !== doc) return;
+      pageCache.clear();
+      if (reading.layout === 'spread' && !contentHasActiveSelection()) {
+        readingAnchor = captureReadingAnchor();
+        render();
+      }
+    });
+  }
+
+  function contentHasActiveSelection() {
+    const selection = window.getSelection();
+    return Boolean(selection && !selection.isCollapsed && $('reader-content').contains(selection.anchorNode));
   }
 
   async function handleFile(file, savedRecord = null) {
@@ -844,13 +1067,13 @@ window.addEventListener('load', () => { stripInjectedDemoChrome(); chromeObserve
       const parser = window.Pluga11yEpubParser;
       if (!parser) throw new Error(`${format} parser failed to load.`);
       const parsed = await parser.parseFile(file, { signal: upload.controller.signal });
-      if (pendingUpload !== upload) return;
+      if (pendingUpload !== upload) { parsed.dispose?.(); return; }
       if (!savedRecord) {
         await storedReader(state => {
           state.files[upload.kind] = record;
           state.mode = upload.kind;
         }, upload.controller.signal);
-        if (pendingUpload !== upload) return;
+        if (pendingUpload !== upload) { parsed.dispose?.(); return; }
         savedUploads[upload.kind] = record;
         epubSessionId = record.id;
         try { sessionStorage.setItem(epubSessionKey, record.id); } catch { /* Reload recovery requires session storage. */ }
@@ -861,6 +1084,10 @@ window.addEventListener('load', () => { stripInjectedDemoChrome(); chromeObserve
       const doc = { ...parsed, metadata: { ...parsed.metadata, fileName: upload.fileName } };
       docs[currentMode] = doc;
       const resumeEpub = savedRecord && reloadReader;
+      let previous;
+      try { previous = JSON.parse(localStorage.getItem(progressKey(doc)) || 'null'); } catch { /* Optional. */ }
+      if (!Number.isInteger(previous?.index) || !doc.chapters[previous.index]) previous = null;
+      preservedProgress = !resumeEpub && Boolean(previous && (previous.index || previous.offset || previous.part));
       indices[currentMode] = resumeEpub ? restoreSectionIndex(doc) : 0;
       epubPart = 0;
       if (resumeEpub) {
@@ -870,7 +1097,10 @@ window.addEventListener('load', () => { stripInjectedDemoChrome(); chromeObserve
             if (reading.layout === 'scroll' && Number.isInteger(saved?.offset) && saved.offset >= 0) readingAnchor = { index: indices.epub, offset: saved.offset };
           } catch { /* Use the first part if saved progress is invalid. */ }
       }
+      if (!savedRecord) resetEpubAccessibilitySettings();
       syncReaderContext(currentMode);
+      tools?.load(doc, progressKey(doc), resumeEpub ? null : previous);
+      loadEmbeddedFonts(doc);
       setContentsOpen(false);
       render({ animate: !savedRecord, direction: 1 });
       const count = activeSections(parsed).length;
@@ -919,16 +1149,18 @@ window.addEventListener('load', () => { stripInjectedDemoChrome(); chromeObserve
   $('reader-size-down').addEventListener('click', () => changeReadingPreference('size', Math.max(12, reading.size - 2)));
   $('reader-size-up').addEventListener('click', () => changeReadingPreference('size', Math.min(32, reading.size + 2)));
   $('reader-size-reset').addEventListener('click', () => changeReadingPreference('size', 16));
-  $('reader-settings-reset').addEventListener('click', () => {
-    if (!docs.epub) return;
-    readingAnchor = captureReadingAnchor();
-    indices.epub = readingAnchor.index;
+  function resetAppearance() {
+    if (docs.epub) {
+      readingAnchor = captureReadingAnchor();
+      indices.epub = readingAnchor.index;
+    }
     defaultSizeAnchor = null;
     Object.assign(reading, readingDefaults);
     stopActiveSpeech();
     applyReadingPreferences();
     render();
-  });
+  }
+  $('reader-settings-reset').addEventListener('click', resetAppearance);
   document.addEventListener('pointerdown', event => {
     if (!event.target.closest('#reader-settings,#reader-settings-toggle')) setReadingSettingsOpen(false);
   });
@@ -936,26 +1168,43 @@ window.addEventListener('load', () => { stripInjectedDemoChrome(); chromeObserve
     if (event.key === 'Escape' && !$('reader-settings').hidden) {
       setReadingSettingsOpen(false);
       $('reader-settings-toggle').focus();
+    } else if (event.key === 'Escape' && !$('reader-image-dialog').open &&
+        $('reader-sidebar-toggle').getAttribute('aria-expanded') === 'true') {
+      setContentsOpen(false);
+      $('reader-sidebar-toggle').focus();
     }
   });
   let scrollFrame = 0;
+  function scrollPercent() {
+    const scroller = $('reader-content');
+    const distance = scroller.scrollHeight - scroller.clientHeight;
+    return distance > 0 ? Math.round(Math.min(1, Math.max(0, scroller.scrollTop / distance)) * 100) :
+      Math.round((indices.epub + 1) / Math.max(1, docs.epub.chapters.length) * 100);
+  }
   $('reader-content').addEventListener('scroll', () => {
     if (reading.layout !== 'scroll' || !docs.epub || scrollFrame) return;
     scrollFrame = requestAnimationFrame(() => {
       scrollFrame = 0;
       if (reading.layout !== 'scroll' || !docs.epub) return;
       const anchor = captureReadingAnchor();
+      if (indices.epub !== anchor.index) {
+        updateContentsPosition(anchor.index);
+      }
       indices.epub = anchor.index;
       defaultSizeAnchor = null;
       updatePager(docs.epub.chapters.length, anchor.index);
-      saveProgress(Math.round((anchor.index + 1) / docs.epub.chapters.length * 100), anchor.index);
+      saveProgress(scrollPercent(), anchor.index);
+      tools?.update();
     });
   });
   $('next-btn').addEventListener('click', () => stepSection(1));
   $('close-epub-btn').addEventListener('click', closeEpub);
   $('reader-sidebar-toggle').addEventListener('click', event => {
-    setContentsOpen(event.currentTarget.getAttribute('aria-expanded') !== 'true');
+    const open = event.currentTarget.getAttribute('aria-expanded') !== 'true';
+    setContentsOpen(open);
+    if (open) ($('toc-list').querySelector('[aria-current="page"]') || $('toc-list').querySelector('button'))?.focus({ preventScroll: true });
   });
+  $('reader-skip').addEventListener('click', event => { event.preventDefault(); $('reader-content').focus(); });
   $('reader-content').addEventListener('click', event => {
     if (currentMode !== 'epub' || !activeDoc()) return;
     const link = event.target.closest('a[data-epub-href]');
@@ -967,13 +1216,14 @@ window.addEventListener('load', () => { stripInjectedDemoChrome(); chromeObserve
   document.addEventListener('keydown', event => {
     if (event.defaultPrevented || !activeDoc() || event.altKey || event.ctrlKey || event.metaKey) return;
     const target = event.target;
-    if (target instanceof Element && (target.closest('input,textarea,select,button,a,[contenteditable="true"],#accessease-widget'))) return;
+    if (target instanceof Element && target.closest('input,textarea,select,button,a,audio,video,dialog,[contenteditable="true"],#accessease-widget')) return;
+    const rtl = activeDoc().metadata.direction === 'rtl';
     if (event.key === 'ArrowRight') {
       event.preventDefault();
-      stepSection(1);
+      stepSection(rtl ? -1 : 1);
     } else if (event.key === 'ArrowLeft') {
       event.preventDefault();
-      stepSection(-1);
+      stepSection(rtl ? 1 : -1);
     }
   });
 
@@ -1011,6 +1261,7 @@ window.addEventListener('load', () => { stripInjectedDemoChrome(); chromeObserve
     closeEpub();
     window.scrollTo(0, 0);
   });
+  window.addEventListener('pagehide', () => stopActiveSpeech());
 
   function updateViewportZoom() {
     const zoomed = (window.visualViewport?.scale || 1) > 1.01 || (window.outerWidth > 0 && window.innerWidth > 0 && window.outerWidth / window.innerWidth > 1.1);
@@ -1018,19 +1269,28 @@ window.addEventListener('load', () => { stripInjectedDemoChrome(); chromeObserve
   }
   updateViewportZoom();
   window.visualViewport?.addEventListener('resize', updateViewportZoom);
+  let resizeFrame = 0;
   window.addEventListener('resize', () => {
     updateViewportZoom();
-    const count = visiblePageCount();
-    if (count === renderedPageCount) return;
-    if (docs.epub && reading.layout !== 'scroll') {
-      readingAnchor = captureReadingAnchor();
-      render();
-    }
+    if (!docs.epub || resizeFrame) return;
+    const { width, height } = $('reader-content').getBoundingClientRect();
+    if (visiblePageCount() === renderedPageCount && width === renderedWidth && height === renderedHeight) return;
+    resizeFrame = requestAnimationFrame(() => {
+      resizeFrame = 0;
+      if (!docs.epub) return;
+      fitFixedPages();
+      if (reading.layout === 'spread' && !contentHasActiveSelection()) {
+        readingAnchor = captureReadingAnchor();
+        stopActiveSpeech();
+        render();
+      }
+    });
   });
 
-  if (reloadReader) {
+  {
     try {
-      const saved = JSON.parse(sessionStorage.getItem('accessease.reader.appearance') || 'null');
+      const saved = JSON.parse((reloadReader && sessionStorage.getItem('accessease.reader.appearance')) ||
+        localStorage.getItem('accessease.reader.appearance') || 'null');
       if (saved) {
         if (Number.isInteger(saved.size) && saved.size >= 12 && saved.size <= 32) reading.size = saved.size;
         if (['default', 'serif', 'tamil', 'sans'].includes(saved.font)) reading.font = saved.font;

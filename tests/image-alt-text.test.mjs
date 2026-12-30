@@ -144,6 +144,35 @@ test('EPUB can retry after a deployed caption endpoint returns a website page', 
   }
 });
 
+test('the integrated EPUB reader preserves publisher descriptions and labels generated descriptions separately', async () => {
+  const dom = new JSDOM(`<main lang="ta">
+    <img id="authored" alt="தமிழ் விளக்கம். Illustration titled ‘Garden’." src="data:image/png;base64,cHVibGlzaGVk">
+    <img id="decorative" alt="" src="data:image/png;base64,ZGVjb3JhdGl2ZQ==">
+    <img id="missing" src="data:image/png;base64,dmVoaWNsZQ==">
+  </main>`, { pretendToBeVisual: true, url: 'https://reader.example' });
+  const { window } = dom;
+  const doc = window.document;
+  window.AccessEaseConfig = { preserveEpubAltText: true, altTextProxy: { endpoint: '/describe', apiKey: 'test-key' } };
+  const requests = [];
+  window.fetch = async (_url, { body }) => {
+    requests.push(JSON.parse(body).data);
+    return Response.json({ alt: 'A bus stops at the entrance.' });
+  };
+  const stop = showImageAltText({ document: doc, context: 'epub', contentRoot: doc.querySelector('main') });
+  try {
+    for (let attempt = 0; attempt < 100 && !doc.querySelector('[data-description-source="generated"]'); attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    assert.deepEqual(requests, ['dmVoaWNsZQ==']);
+    assert.equal(doc.querySelector('[data-description-source="alt"]').textContent, doc.getElementById('authored').alt);
+    assert.equal(doc.getElementById('missing').getAttribute('aria-label'), 'Generated description: A bus stops at the entrance.');
+    assert.equal(doc.getElementById('decorative').hasAttribute('aria-label'), false);
+    stop();
+    assert.equal(doc.getElementById('missing').hasAttribute('aria-label'), false);
+    assert.equal(doc.getElementById('authored').alt, 'தமிழ் விளக்கம். Illustration titled ‘Garden’.');
+  } finally { stop(); window.close(); }
+});
+
 test('the API-key widget skips offscreen EPUB images and cancels work when the visible page changes', async () => {
   const dom = new JSDOM('<main><img src="data:image/png;base64,cGFnZS0x"><img src="data:image/png;base64,cGFnZS0y"></main>', {
     pretendToBeVisual: true, url: 'https://reader.example',

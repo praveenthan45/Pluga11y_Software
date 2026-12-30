@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { test } = require('node:test');
+const { crc32 } = require('node:zlib');
 const { JSDOM } = require('jsdom');
 
 function setup({ measureParts = false, spread = false, disk, epubParser, navigationType = 'navigate', session = {}, progress = {} } = {}) {
@@ -18,6 +19,7 @@ function setup({ measureParts = false, spread = false, disk, epubParser, navigat
   for (const [key, value] of Object.entries(progress)) window.localStorage.setItem(key, value);
   if (disk) window.indexedDB = disk;
   if (epubParser) window.Pluga11yEpubParser = epubParser;
+  window.eval(source('epub-reader-tools.js'));
   if (measureParts) {
     const rect = (column = 0) => ({ left: column * 400, right: (column + 1) * 400, top: 0, bottom: 500, width: 400, height: 500 });
     window.HTMLElement.prototype.getBoundingClientRect = () => rect();
@@ -37,6 +39,142 @@ function setup({ measureParts = false, spread = false, disk, epubParser, navigat
 }
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
+
+function packageEpub(files, { name = 'fixture.epub', encrypted = false } = {}) {
+  const local = [], directory = [];
+  let offset = 0;
+  for (const [path, content] of Object.entries({ mimetype: 'application/epub+zip', ...files })) {
+    const fileName = Buffer.from(path);
+    const entry = Buffer.from(content);
+    const checksum = crc32(entry);
+    const header = Buffer.alloc(30);
+    header.writeUInt32LE(0x04034b50);
+    header.writeUInt16LE(20, 4);
+    header.writeUInt16LE(encrypted ? 1 : 0, 6);
+    header.writeUInt32LE(checksum, 14);
+    header.writeUInt32LE(entry.length, 18);
+    header.writeUInt32LE(entry.length, 22);
+    header.writeUInt16LE(fileName.length, 26);
+    const record = Buffer.alloc(46);
+    record.writeUInt32LE(0x02014b50);
+    record.writeUInt16LE(20, 4);
+    header.copy(record, 6, 4, 28);
+    record.writeUInt32LE(offset, 42);
+    directory.push(record, fileName);
+    local.push(header, fileName, entry);
+    offset += header.length + fileName.length + entry.length;
+  }
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50);
+  end.writeUInt16LE(directory.length / 2, 8);
+  end.writeUInt16LE(directory.length / 2, 10);
+  end.writeUInt32LE(directory.reduce((length, entry) => length + entry.length, 0), 12);
+  end.writeUInt32LE(offset, 16);
+  const zip = Buffer.concat([...local, ...directory, end]);
+  return { name, size: zip.length, arrayBuffer: async () => zip.buffer.slice(zip.byteOffset, zip.byteOffset + zip.length) };
+}
+
+test('EPUB 3 retains safe fixed layout, typography, semantic content, and local media', async () => {
+  const dom = new JSDOM('<!doctype html><body></body>', { runScripts: 'outside-only' });
+  const { window } = dom;
+  const urls = [], revoked = [];
+  window.URL.createObjectURL = () => { const url = `blob:fixture/${urls.length}`; urls.push(url); return url; };
+  window.URL.revokeObjectURL = url => revoked.push(url);
+  window.TextDecoder = TextDecoder;
+  window.TextEncoder = TextEncoder;
+  window.eval(readFileSync(require.resolve('../dist/epub-parser.js'), 'utf8'));
+  const files = {
+    'META-INF/container.xml': '<container><rootfiles><rootfile full-path="OPS/book.opf"/></rootfiles></container>',
+    'OPS/book.opf': `<package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/">
+      <metadata><dc:title>தமிழ் and العربية</dc:title><dc:language>ta</dc:language><meta property="schema:accessibilitySummary">Includes descriptions and narration.</meta></metadata>
+      <manifest><item id="page" href="page.xhtml" media-type="application/xhtml+xml" media-overlay="speech"/><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+      <item id="cover" href="cover.svg" media-type="image/svg+xml" properties="cover-image"/><item id="speech" href="speech.smil" media-type="application/smil+xml"/></manifest>
+      <spine page-progression-direction="rtl"><itemref idref="page" properties="rendition:layout-pre-paginated"/></spine></package>`,
+    'OPS/nav.xhtml': '<html xmlns="http://www.w3.org/1999/xhtml"><body><nav role="doc-toc"><a href="page.xhtml#intro">Introduction</a><a href="page.xhtml#equation">Equation</a></nav></body></html>',
+    'OPS/page.xhtml': `<html xmlns="http://www.w3.org/1999/xhtml" lang="ar" dir="rtl"><head><meta name="viewport" content="width=640, height=900"/>
+      <link rel="stylesheet" href="book.css"/></head><body>
+      <p id="intro" class="callout" lang="ta">தமிழ் உரை</p><p lang="ar">اللغة العربية</p>
+      <math id="equation" xmlns="http://www.w3.org/1998/Math/MathML"><mfrac><mn>3</mn><mn>4</mn></mfrac></math>
+      <figure><a href="page.xhtml#equation"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 60"><title>Title</title><desc>Four purple circles form a diamond.</desc><circle cx="20" cy="20" r="4"/></svg></a><figcaption>Figure 2. Shapes</figcaption></figure>
+      <img src="cover.svg" alt="" /><img src="cover.svg" aria-describedby="long" /><img alt="External" src="https://example.com/remote.jpg" />
+      <p id="long">Long authored description of the shapes.</p>
+      <table><caption>Measurements</caption><tr><th id="length" scope="col">Length</th><td headers="length">10</td></tr></table>
+      <video controls="controls" src="movie.mp4"><track src="captions.vtt" kind="captions" srclang="en"/></video>
+      <p hidden="hidden">Hidden text</p><script>document.body.remove()</script></body></html>`,
+    'OPS/book.css': '@font-face { font-family: Book; src: url(book.woff2); } .callout { font-family: Book; writing-mode: vertical-rl; position: absolute; top: 30px; background-image: url(https://example.com/track); }',
+    'OPS/book.woff2': readFileSync(require.resolve('../dist/assets/OpenDyslexic-Regular-lDhYFwX0.woff2')),
+    'OPS/cover.svg': '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><rect width="40" height="40"/></svg>',
+    'OPS/speech.smil': '<smil xmlns="http://www.w3.org/ns/SMIL"><body><seq><par><text src="page.xhtml#intro"/><audio src="speech.mp3" clipBegin="500ms" clipEnd="2.5s"/></par></seq></body></smil>',
+    'OPS/speech.mp3': Buffer.from([0xff, 0xfb, 0x90, 0x64]),
+    'OPS/movie.mp4': Buffer.from('test container'),
+    'OPS/captions.vtt': 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nCaption',
+  };
+  try {
+    const parser = window.Pluga11yEpubParser;
+    const book = await parser.parseFile(packageEpub(files));
+    try {
+      assert.equal(book.metadata.direction, 'rtl');
+      assert.match(book.metadata.cover, /^data:image\/svg\+xml/);
+      assert.deepEqual(Array.from(book.toc, entry => entry.hash), ['intro', 'equation']);
+      const chapter = book.chapters[0];
+      assert.equal(chapter.lang, 'ar');
+      assert.equal(chapter.dir, 'rtl');
+      assert.equal(chapter.viewport.width, 640);
+      assert.equal(chapter.viewport.height, 900);
+      assert.equal(chapter.fixed, true);
+      assert.equal(chapter.fonts.length, 1);
+      assert.equal(chapter.narration[0].start, 0.5);
+      assert.equal(chapter.narration[0].end, 2.5);
+      assert.match(chapter.text, /தமிழ் உரை.*اللغة العربية/);
+      const page = window.document.createElement('template');
+      page.innerHTML = chapter.html;
+      const content = page.content;
+      assert.equal(content.querySelector('mfrac').namespaceURI, 'http://www.w3.org/1998/Math/MathML');
+      assert.equal(content.querySelector('a').dataset.epubHash, 'equation');
+      assert.equal(content.querySelector('figure img').alt, 'Four purple circles form a diamond.');
+      assert.ok(content.querySelector('img[alt=""]'));
+      assert.equal(content.querySelector('img[aria-describedby]').getAttribute('aria-description'), 'Long authored description of the shapes.');
+      assert.equal(content.querySelector('td').getAttribute('headers'), content.querySelector('th').id);
+      assert.equal(content.querySelector('video').controls, true);
+      assert.equal(content.querySelector('track').srclang, 'en');
+      assert.equal(content.querySelector('[data-epub-anchor="intro"]').style.writingMode, 'vertical-rl');
+      assert.doesNotMatch(chapter.html, /https:\/\/example.com|Hidden text|<script/);
+    } finally { book.dispose(); }
+    assert.deepEqual(revoked, urls);
+    await assert.rejects(parser.parseFile(packageEpub(files, { encrypted: true })), /encrypted or DRM-protected/);
+    await assert.rejects(parser.parseFile(packageEpub({ ...files, '../invalid': 'invalid path' })), /invalid entry path/);
+    const original = packageEpub(files);
+    const broken = await original.arrayBuffer();
+    new Uint8Array(broken)[38] ^= 1;
+    await assert.rejects(parser.parseFile({ ...original, arrayBuffer: async () => broken }), /Corrupt EPUB entry/);
+    const truncated = broken.slice(0, -1);
+    await assert.rejects(parser.parseFile({ ...original, arrayBuffer: async () => truncated }), /not a valid EPUB/);
+  } finally { dom.window.close(); }
+});
+
+test('EPUB 2 reads NCX anchor entries and explicitly reports protected resources', async () => {
+  const dom = new JSDOM('<!doctype html><body></body>', { runScripts: 'outside-only' });
+  const { window } = dom;
+  window.TextDecoder = TextDecoder;
+  window.eval(readFileSync(require.resolve('../dist/epub-parser.js'), 'utf8'));
+  const fixture = {
+    'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+    'book.opf': '<package version="2.0"><manifest><item id="page" href="page.html" media-type="text/html"/><item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/></manifest><spine toc="ncx"><itemref idref="page"/></spine></package>',
+    'page.html': '<html><head><title>Chapter</title></head><body><p id="note">A footnote.</p></body></html>',
+    'toc.ncx': '<ncx><navMap><navPoint><navLabel><text>Footnote</text></navLabel><content src="page.html#note"/></navPoint></navMap></ncx>',
+  };
+  try {
+    const parser = window.Pluga11yEpubParser;
+    const book = await parser.parseFile(packageEpub(fixture));
+    assert.equal(book.toc[0].label, 'Footnote');
+    assert.equal(book.toc[0].hash, 'note');
+    assert.match(book.chapters[0].html, /data-epub-anchor="note"/);
+    book.dispose();
+    await assert.rejects(parser.parseFile(packageEpub({
+      ...fixture, 'META-INF/encryption.xml': '<encryption><EncryptedData><EncryptionMethod Algorithm="example:protected"/><CipherData><CipherReference URI="page.html"/></CipherData></EncryptedData></encryption>',
+    })), /encrypted or DRM-protected/);
+  } finally { dom.window.close(); }
+});
 
 test('EPUB parser reads a real 100 MB archive and rejects larger files before reading', async () => {
   const dom = new JSDOM('<!doctype html><body></body>', { runScripts: 'outside-only' });
@@ -149,6 +287,129 @@ const epub = title => ({
     { title: 'Blank page', html: '' },
     { title: 'End', html: '<p data-column="0">First part</p><p data-column="1">Second part</p><p data-column="2">Last page</p>' },
   ],
+});
+
+test('book search, chapter anchors, bookmarks, and optional resume share EPUB positions', async () => {
+  const book = {
+    kind: 'epub',
+    metadata: { title: 'Reading tools' },
+    toc: [{ label: 'Opening', index: 0 }, { label: 'Tamil passage', index: 1, hash: 'tamil' }],
+    chapters: [
+      { title: 'Opening', html: '<p>Opening paragraph.</p>' },
+      { title: 'Tamil', lang: 'ta', html: '<p id="book-tamil" data-epub-anchor="tamil">புதிய புத்தகம். A purple kite.</p>' },
+    ],
+  };
+  const ui = setup({ epubParser: { parseFile: async () => book } });
+  try {
+    const { window, upload, element } = ui;
+    const reader = window.Pluga11yReader;
+    upload('reading-tools.epub');
+    await waitFor(() => reader.getDocumentState());
+    assert.equal(reader.getDocumentState().index, 0);
+    element('reader-sidebar-toggle').click();
+    assert.equal(element('reader-book-tools').hidden, false);
+    element('toc-list').lastElementChild.click();
+    assert.equal(window.document.activeElement.id, 'book-tamil');
+    assert.equal(reader.getDocumentState().index, 1);
+    assert.equal(element('reader-percent').textContent, '100% through book');
+    element('reader-sidebar-toggle').click();
+    element('reader-bookmark').click();
+    reader.goToSection(0);
+    element('reader-bookmarks').querySelector('button').click();
+    assert.equal(reader.getDocumentState().index, 1);
+    element('reader-search-query').value = 'புதிய புத்தகம்';
+    element('reader-search').dispatchEvent(new window.Event('submit', { cancelable: true }));
+    assert.match(element('reader-search-results').textContent, /Page 2.*புதிய புத்தகம்/);
+    reader.goToSection(0);
+    element('reader-search-results').querySelector('button').click();
+    assert.equal(reader.getDocumentState().index, 1);
+    assert.match(element('reader-content').querySelector('.epub-search-match').textContent, /purple kite/);
+    element('close-epub-btn').click();
+    upload('reading-tools.epub');
+    await waitFor(() => reader.getDocumentState());
+    assert.equal(reader.getDocumentState().index, 0);
+    assert.equal(element('reader-resume').hidden, false);
+    element('reader-resume').click();
+    assert.equal(reader.getDocumentState().index, 1);
+    assert.equal(element('reader-bookmarks').children.length, 1);
+  } finally { ui.close(); }
+});
+
+test('EPUB read aloud reuses widget speech with publication language, pause, and navigation stop', async () => {
+  const ui = setup({ epubParser: { parseFile: async () => ({
+    kind: 'epub', metadata: { title: 'Bilingual reading' },
+    chapters: [{ title: 'Tamil', lang: 'ta', html: '<p>தமிழ் வாசிப்பு.</p><figure><img alt="Three trees."><figcaption>Three trees.</figcaption></figure><p aria-hidden="true">Do not read.</p>' },
+      { title: 'English', lang: 'en', html: '<p>The next page.</p>' }],
+  }) } });
+  try {
+    const { window, element } = ui;
+    const spoken = [];
+    let pauses = 0, resumes = 0;
+    window.SpeechSynthesisUtterance = class { constructor(text) { this.text = text; } };
+    window.speechSynthesis = { speak: utterance => spoken.push(utterance), pause: () => pauses++, resume: () => resumes++, cancel() {} };
+    Object.defineProperty(window.document, 'currentScript', { value: { src: 'http://localhost/widget.js' } });
+    window.eval(readFileSync(require.resolve('../dist/widget.js'), 'utf8'));
+    ui.upload('bilingual.epub');
+    await waitFor(() => window.Pluga11yReader.getDocumentState());
+    element('reader-read-page').click();
+    assert.equal(spoken[0].lang, 'ta');
+    assert.equal(element('reader-content').querySelector('.epub-speaking').textContent, 'தமிழ் வாசிப்பு.');
+    element('reader-pause-audio').click();
+    element('reader-pause-audio').click();
+    assert.equal(pauses, 1);
+    assert.equal(resumes, 1);
+    spoken[0].onend();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(spoken[1].text, 'Three trees.');
+    element('next-btn').click();
+    spoken[1].onend();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(spoken.length, 2);
+    assert.equal(element('reader-stop-audio').hidden, true);
+  } finally { ui.close(); }
+});
+
+test('EPUB image zoom and book narration stay within reader controls', async () => {
+  const ui = setup({ epubParser: { parseFile: async () => ({
+    kind: 'epub', metadata: { title: 'Narrated illustration' },
+    chapters: [{
+      title: 'Animals', html: '<figure id="goose"><img src="data:image/png;base64,YmlyZA==" alt="A white goose."><figcaption>Marsh birds</figcaption></figure>',
+      narration: [{ src: 'blob:fixture/a', start: 0.5, end: 2, anchor: 'goose' }],
+    }],
+  }) } });
+  try {
+    const { window, element } = ui;
+    const dialog = element('reader-image-dialog');
+    dialog.showModal = () => { dialog.open = true; };
+    dialog.close = () => { dialog.open = false; dialog.dispatchEvent(new window.Event('close')); };
+    let played;
+    window.HTMLMediaElement.prototype.play = function () { played = this; return Promise.resolve(); };
+    window.HTMLMediaElement.prototype.pause = () => {};
+    window.HTMLMediaElement.prototype.load = () => {};
+    const doc = window.document;
+    let fullScreen = false;
+    Object.defineProperty(doc, 'fullscreenEnabled', { value: true });
+    doc.documentElement.requestFullscreen = async () => { fullScreen = true; };
+    ui.upload('narration.epub');
+    await waitFor(() => window.Pluga11yReader.getDocumentState());
+    element('reader-image-preview').click();
+    assert.equal(dialog.open, true);
+    assert.equal(element('reader-preview-img').alt, 'A white goose.');
+    assert.match(element('reader-preview-description').textContent, /Caption: Marsh birds/);
+    element('reader-image-larger').click();
+    assert.equal(element('reader-image-zoom').value, '125%');
+    dialog.close();
+    assert.equal(element('reader-preview-img').hasAttribute('src'), false);
+    element('reader-fullscreen').click();
+    assert.equal(fullScreen, true);
+    element('reader-play-book-audio').click();
+    assert.equal(played.src, 'blob:fixture/a');
+    assert.equal(element('goose').classList.contains('epub-speaking'), true);
+    played.currentTime = 2.2;
+    played.ontimeupdate();
+    assert.equal(element('reader-stop-audio').hidden, true);
+    assert.equal(element('goose').classList.contains('epub-speaking'), false);
+  } finally { ui.close(); }
 });
 
 test('reading settings reflow text, restore default size, and show all chapters in Scroll mode', async () => {
@@ -535,5 +796,96 @@ test('EPUB color blindness presets recolor book images and restore their origina
     changeMode('default');
     assert.equal(nextImage.style.filter, 'brightness(0.9)');
     assert.equal(content.querySelector('svg').style.filter, '');
+  } finally { ui.close(); }
+});
+
+test('canceling an EPUB and uploading again resets all accessibility settings without touching profiles or Website settings', async () => {
+  const ui = setup({
+    epubParser: { parseFile: async file => epub(file.name) },
+  });
+  try {
+    const { window, element, upload } = ui;
+    const { document } = window;
+    window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+    window.HTMLElement.prototype.scrollIntoView = function () {};
+    document.elementFromPoint = () => null;
+    window.localStorage.setItem('accessease.preferences.v1', JSON.stringify({ align: 'right' }));
+    window.localStorage.setItem('accessease.epub.team.profiles.v2', JSON.stringify([{ name: 'Keep profile', settings: { visual: { theme: 'dark' } } }]));
+    Object.defineProperty(document, 'currentScript', { value: { src: 'http://localhost/widget.js' } });
+    for (const file of ['widget.js', 'team-features.js']) window.eval(readFileSync(require.resolve(`../dist/${file}`), 'utf8'));
+    await waitFor(() => window.AccessEaseTeam);
+
+    // Upload first book and turn on multiple accessibility settings + Aa appearance.
+    upload('first.epub');
+    await waitFor(() => window.Pluga11yReader.getDocumentState()?.title === 'first.epub');
+    window.AccessEase.open();
+    window.AccessEase.setSettings({ focus: true, align: 'left' });
+    window.AccessEaseTeam.setSettings({
+      visual: { theme: 'dark', fontScale: 1.4, dyslexiaFont: true, highlightLinks: true },
+      tools: { progress: true },
+      additional: { cursor: 'dark' },
+    });
+    element('reader-settings-toggle').click();
+    element('reader-size-up').click();
+    document.querySelector('button[data-reader-theme="nocturne"]').click();
+    document.querySelector('button[data-reader-layout="scroll"]').click();
+    await new Promise(resolve => window.setTimeout(resolve, 60));
+
+    assert.notEqual(window.AccessEase.root.querySelector('.count').textContent, '0 active');
+    assert.equal(window.AccessEaseTeam.getSettings().visual.theme, 'dark');
+    assert.equal(window.AccessEaseTeam.getSettings().tools.progress, true);
+    assert.equal(window.AccessEase.getSettings().focus, true);
+    assert.equal(element('reader-content').closest('.reader-paper').dataset.readerTheme, 'nocturne');
+
+    // Cancel first file -> all accessibility settings & reader appearance reset immediately.
+    element('close-epub-btn').click();
+    await new Promise(resolve => window.setTimeout(resolve, 60));
+
+    assert.equal(window.Pluga11yReader.getDocumentState(), null);
+    assert.equal(window.AccessEase.root.querySelector('.count').textContent, '0 active');
+    assert.equal(window.AccessEase.root.querySelector('.panel').hidden, true);
+    assert.equal(window.AccessEase.getSettings().focus, false);
+    assert.equal(window.AccessEase.getSettings().align, 'original');
+    assert.equal(window.AccessEaseTeam.getSettings().visual.theme, 'default');
+    assert.equal(window.AccessEaseTeam.getSettings().visual.fontScale, 1);
+    assert.equal(window.AccessEaseTeam.getSettings().visual.dyslexiaFont, false);
+    assert.equal(window.AccessEaseTeam.getSettings().visual.highlightLinks, false);
+    assert.equal(window.AccessEaseTeam.getSettings().tools.progress, false);
+    assert.equal(window.AccessEaseTeam.getSettings().additional.cursor, 'default');
+    assert.equal(element('reader-size-label').textContent, '16px');
+    assert.equal(element('reader-content').closest('.reader-paper').dataset.readerTheme, 'default');
+
+    // Saved custom EPUB profiles and Website settings stay intact.
+    assert.equal(JSON.parse(window.localStorage.getItem('accessease.preferences.v1')).align, 'right');
+    assert.deepEqual(JSON.parse(window.localStorage.getItem('accessease.epub.team.profiles.v2')).map(p => p.name), ['Keep profile']);
+
+    // Upload a second book -> starts completely fresh with zero enabled settings.
+    upload('second.epub');
+    await waitFor(() => window.Pluga11yReader.getDocumentState()?.title === 'second.epub');
+    await new Promise(resolve => window.setTimeout(resolve, 60));
+    assert.equal(window.AccessEase.root.querySelector('.count').textContent, '0 active');
+    assert.equal(window.AccessEaseTeam.getSettings().visual.theme, 'default');
+    assert.equal(window.AccessEaseTeam.getSettings().tools.progress, false);
+    assert.equal(element('reader-size-label').textContent, '16px');
+    assert.equal(element('reader-content').classList.contains('reader-scroll'), false);
+  } finally { ui.close(); }
+});
+
+test('fresh EPUB upload clears persisted settings even when team-features bundle has not loaded yet', async () => {
+  const ui = setup({
+    epubParser: { parseFile: async file => epub(file.name) },
+    progress: {
+      'accessease.epub.preferences.v1': JSON.stringify({ focus: true }),
+      'accessease.epub.team.preferences.v2': JSON.stringify({ visual: { theme: 'dark', fontScale: 1.5 }, tools: { progress: true } }),
+      'accessease.epub.team.assist.v2.settings': JSON.stringify({ visual: { enabled: true } }),
+    },
+  });
+  try {
+    const { window, upload } = ui;
+    upload('fresh.epub');
+    await waitFor(() => window.Pluga11yReader.getDocumentState()?.title === 'fresh.epub');
+    assert.equal(window.localStorage.getItem('accessease.epub.preferences.v1'), null);
+    assert.equal(window.localStorage.getItem('accessease.epub.team.preferences.v2'), null);
+    assert.equal(window.localStorage.getItem('accessease.epub.team.assist.v2.settings'), null);
   } finally { ui.close(); }
 });

@@ -412,21 +412,48 @@
     const candidates=exact.length?exact:sameLanguage;
     return candidates.find(voice=>/natural|neural|google/i.test(voice.name))||candidates.find(voice=>voice.default)||candidates[0];
   }
-  function stopSpeech(){speechGeneration++;clearTimeout(readingTimer);readingTimer=null;if('speechSynthesis'in window)window.speechSynthesis.cancel();}
+  let epubPlayback=null,selectedEpubLanguage='';
+  function stopSpeech(message){
+    speechGeneration++;clearTimeout(readingTimer);readingTimer=null;
+    const playback=epubPlayback;
+    epubPlayback=null;
+    if('speechSynthesis'in window){window.speechSynthesis.cancel();if(playback?.paused)window.speechSynthesis.resume();}
+    playback?.onEnd?.(message);
+  }
   function speakNext(generation){
-    if(!state.speech||generation!==speechGeneration)return;
-    if(readingIndex>=sentences.length){sentences=[];readingIndex=0;status('Finished reading the selected text. Highlight another passage to read it.');return;}
-    const start=readingOffset,lang=document.documentElement.lang||'en';
+    if((!state.speech&&!epubPlayback)||generation!==speechGeneration)return;
+    if(readingIndex>=sentences.length){
+      sentences=[];readingIndex=0;
+      if(epubPlayback)stopSpeech('Finished reading aloud.');
+      else status('Finished reading the selected text. Highlight another passage to read it.');
+      return;
+    }
+    if(epubPlayback?.paused){epubPlayback.waiting=true;return;}
+    const block=epubPlayback?.blocks[readingIndex];
+    const start=readingOffset,lang=block?.lang||(widgetContext==='epub'&&selectedEpubLanguage)||document.documentElement.lang||'en';
     const utterance=new SpeechSynthesisUtterance(sentences[readingIndex].slice(start));
     utterance.rate=state.rate;utterance.pitch=1;utterance.volume=1;utterance.lang=lang;
     const voice=readingVoice(lang);if(voice){utterance.voice=voice;utterance.lang=voice.lang;}
+    if(block)epubPlayback.onBlock?.(block);
     utterance.onboundary=event=>{if(generation===speechGeneration && event.name==='word' && Number.isInteger(event.charIndex) && event.charIndex>=0 && event.charIndex<utterance.text.length)readingOffset=start+event.charIndex;};
     utterance.onend=()=>{if(generation===speechGeneration){readingIndex++;readingOffset=0;const pause=state.rate>1.1&&/[.!?]["'”’)]*$/.test(utterance.text)?100:0;readingTimer=setTimeout(()=>{readingTimer=null;speakNext(generation);},pause);}};
-    utterance.onerror=()=>{if(generation===speechGeneration){stopSpeech();state.speech=false;apply();status('Voice reading could not start. Check your browser audio settings.');}};
+    utterance.onerror=()=>{
+      if(generation!==speechGeneration)return;
+      const message='Voice reading could not start. Check your browser audio settings.';
+      if(epubPlayback)stopSpeech(message);
+      else{stopSpeech();state.speech=false;apply();status(message);}
+    };
     window.speechSynthesis.speak(utterance);
   }
   function startSpeech(){if(!('speechSynthesis'in window)){state.speech=false;status('Voice reading is unavailable in this browser.');return;}stopSpeech();state.speech=true;readingIndex=0;readingOffset=0;sentences=selectedReadingText?readingChunks(selectedReadingText,document.documentElement.lang||'en'):[];if(!sentences.length){status('Text-to-Speech is on. Drag to highlight the text you want to hear.');return;}status(`Reading selected text: “${selectedReadingText.slice(0,100)}${selectedReadingText.length>100?'…':''}”`);speakNext(speechGeneration);}
-  function captureSelection(){const selection=window.getSelection();if(selection&&!selection.isCollapsed&&main().contains(selection.anchorNode)&&main().contains(selection.focusNode)){selectedReadingText=selection.toString().trim();return true;}return false;}
+  function captureSelection(){const selection=window.getSelection();if(selection&&!selection.isCollapsed&&main().contains(selection.anchorNode)&&main().contains(selection.focusNode)){
+    selectedReadingText=selection.toString().trim();
+    if(widgetContext==='epub'){
+      const anchor=selection.anchorNode;
+      selectedEpubLanguage=(anchor.nodeType===1?anchor:anchor.parentElement)?.closest('[lang]')?.getAttribute('lang')||'';
+    }
+    return true;
+  }return false;}
   document.addEventListener('selectionchange',captureSelection);
   document.addEventListener('pointerup',event=>{
     const target=event.composedPath()[0];if(event.composedPath().includes(host)||!main().contains(target))return;
@@ -734,6 +761,7 @@
   root.querySelector('.reset').addEventListener('click',()=>{
     const shouldReload=window.AccessEaseConfig?.shouldReloadOnReset;
     reset({reload:typeof shouldReload!=='function'||shouldReload(),persistImmediately:true});
+    if(widgetContext==='epub')window.AccessEaseConfig?.onEpubSettingsReset?.();
   });
   root.querySelectorAll('[data-setting]').forEach(el=>el.addEventListener('click',()=>{
     const id=el.dataset.setting;
@@ -751,7 +779,7 @@
     if(id==='captions'&&state.captions)status(updateCaptions()?'Available video captions enabled. Play the free lesson to see them.':'No caption tracks found. This website needs subtitle tracks for captions.');
     apply();
   }));
-  root.querySelector('#rate').addEventListener('change',e=>{state.rate=normalizeReadingRate(Number(e.target.value));if(state.speech){speechGeneration++;clearTimeout(readingTimer);readingTimer=null;window.speechSynthesis.cancel();speakNext(speechGeneration);}apply();status(`Voice reading speed: ${state.rate}×.`);});
+  root.querySelector('#rate').addEventListener('change',e=>{state.rate=normalizeReadingRate(Number(e.target.value));if(state.speech||epubPlayback){speechGeneration++;clearTimeout(readingTimer);readingTimer=null;window.speechSynthesis.cancel();speakNext(speechGeneration);}apply();status(`Voice reading speed: ${state.rate}×.`);});
   root.querySelector('#align').addEventListener('change',e=>{state.align=e.target.value;apply();status(`All page text alignment: ${state.align}.`);});
   let stickyAltCaptured=false;
   document.addEventListener('keydown',e=>{
@@ -830,6 +858,28 @@
   window.AccessEase = {
     host, root, open:()=>openPanel(true), close:()=>openPanel(false), status,
     getSettings:()=>({...state}), reset,
+    epubSpeech:widgetContext==='epub'&&window.speechSynthesis&&typeof window.SpeechSynthesisUtterance==='function'?{
+      read(blocks,{onBlock,onEnd}={}){
+        if(widgetContext!=='epub')return false;
+        stopSpeech();
+        const chunks=blocks.flatMap(block=>readingChunks(block.text,block.lang).map(text=>({...block,text})));
+        if(!chunks.length)return false;
+        epubPlayback={blocks:chunks,onBlock,onEnd,paused:false,waiting:false};
+        sentences=chunks.map(block=>block.text);
+        readingIndex=0;readingOffset=0;speakNext(speechGeneration);
+        return true;
+      },
+      pause(paused){
+        if(!epubPlayback)return;
+        epubPlayback.paused=paused;
+        if(paused)window.speechSynthesis.pause();
+        else{
+          window.speechSynthesis.resume();
+          if(epubPlayback.waiting){epubPlayback.waiting=false;speakNext(speechGeneration);}
+        }
+      },
+      stop:()=>stopSpeech(),
+    }:undefined,
     setSettings(patch={}) {
       // Imported preferences never start a microphone, speech playback or scanning.
       for(const name of Object.keys(defaults)) {
@@ -863,7 +913,7 @@
   resumeVoiceNavigation();
   // Load the shared feature bundle relative to this script on any host website.
   const teamScript=document.createElement('script');
-  teamScript.src=new URL('team-features.js?v=epub-caption-service',assetBase).href;
+  teamScript.src=new URL('team-features.js?v=prefs-profiles-v2',assetBase).href;
   teamScript.async=true;teamScript.fetchPriority='low';
   teamScript.onerror=()=>status('Additional settings could not load. Check the widget asset files.');
   let teamRequested=false;

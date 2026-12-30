@@ -478,8 +478,10 @@ function UnifiedControls() {
       widgetAppearance.apply(effective,baseSettings);
       setRevision(value=>value+1);
     };
+    const applyEpubPage=()=>{if(activeContext==='epub')applyVisualSettings();};
     base.host.addEventListener('accessease:change',listen);
-    return()=>{base.host.removeEventListener('accessease:change',listen);widgetAppearance.destroy();cognitiveReadingEngine.destroy();readingEngine.destroy();visualEngine.destroy();};
+    if(scopedSelector&&contentRoot!==document.body)contentRoot.addEventListener('epubpagechange',applyEpubPage);
+    return()=>{base.host.removeEventListener('accessease:change',listen);contentRoot.removeEventListener('epubpagechange',applyEpubPage);widgetAppearance.destroy();cognitiveReadingEngine.destroy();readingEngine.destroy();visualEngine.destroy();};
   },[]);
   useEffect(()=>{
     const panel=base.root.querySelector('.panel');
@@ -550,8 +552,7 @@ function UnifiedControls() {
     <Card id="simplifiedNav" title="Simplify Navigation" symbol="↳" active={tools.simplifiedNav}><Toggle label="Simplify Navigation" value={tools.simplifiedNav} onChange={on=>changeTool('simplifiedNav',on)}/><p className="team-description">Use Tab to move through the main content and section headings. Turn off to restore the original tab order.</p></Card>
     {createPortal(<MotionCards/>,settingsLayout.targetFor('reduce-motion'))}
     {navinFeatures.filter(feature=>feature.id!=='flashing').map(({id,title,Panel})=>{
-      if(id==='alt-text')return <Card key={id} id={id} title={title} active={tools[id]}>{ctxName==='epub'&&
-        <button type="button" onClick={()=>base.host.dispatchEvent(new Event('accessease:retry-image-descriptions'))}>Retry image descriptions</button>}</Card>;
+      if(id==='alt-text')return <Card key={id} id={id} title={title} active={tools[id]}/>;
       const Controls=consumerPanels[id]||Panel;
       return <Card key={id} id={id} title={title} active={navinAdjusted(id)}><Controls compact/></Card>;
     })}

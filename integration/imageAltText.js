@@ -52,13 +52,13 @@ function usableEpubDescription(value) {
   return text;
 }
 
-function resolveDocumentImageInfo(el, doc, rect, useEpubMetadata, describedBy) {
+function resolveDocumentImageInfo(el, doc, rect, useEpubMetadata, describedBy, preserveAuthor = false) {
   if (isDecorative(el)) return { kind: 'decorative', text: '' };
   const isSvg = el.localName?.toLowerCase() === 'svg';
   let hasPlaceholder = false;
   const usable = value => {
     if (!value?.trim()) return false;
-    if (!useEpubMetadata || !isPlaceholderDescription(value)) return true;
+    if (!useEpubMetadata || preserveAuthor || !isPlaceholderDescription(value)) return true;
     hasPlaceholder = true;
     return false;
   };
@@ -84,10 +84,13 @@ function resolveDocumentImageInfo(el, doc, rect, useEpubMetadata, describedBy) {
   const titleAttr = el.getAttribute('title')?.trim();
   if (usable(titleAttr)) return { kind: 'described', text: /^title:\s*/i.test(titleAttr) ? titleAttr : `Title: ${titleAttr}`, source: 'title' };
   const caption = findSiblingCaption(el);
+  const explicitlyEmpty = !isSvg && altAttr !== null && altAttr.trim() === '' && el.getAttribute('data-ae-missing-alt') !== 'true';
+  if (preserveAuthor && explicitlyEmpty && !el.closest('a[href]')) return { kind: 'decorative', text: '' };
+  if (preserveAuthor && explicitlyEmpty && el.closest('a[href]')?.textContent.trim()) return { kind: 'decorative', text: '' };
   if (usable(caption)) return { kind: 'described', text: /^caption:\s*/i.test(caption) ? caption : `Caption: ${caption}`, source: 'figcaption', hasPlaceholder };
   if (hasPlaceholder) return { kind: 'missing', text: 'No image description provided.', source: 'placeholder' };
-  const explicitlyEmpty = !isSvg && altAttr !== null && altAttr.trim() === '' && el.getAttribute('data-ae-missing-alt') !== 'true';
   if (explicitlyEmpty) {
+    if (preserveAuthor) return { kind: 'missing', text: 'Empty alt text — no description provided', source: 'empty-alt' };
     // Large content illustrations/covers with empty alt="" and no decorative role/aria-hidden
     // should be flagged honestly instead of silently disappearing.
     const w = rect?.width || el.naturalWidth || Number(el.getAttribute('width')) || 0;
@@ -260,6 +263,7 @@ export function showImageAltText({ document: doc = document, host, context = 'we
   const docMode = isDocumentContext(context);
   const view = doc.defaultView, labels = new Map();
   const epubMode = context === 'epub';
+  const preserveAuthor = epubMode && view.AccessEaseConfig?.preserveEpubAltText === true;
   const epubGeneration = view.AccessEaseConfig?.generateEpubAltText;
   const generateDescriptions = context === 'pdf' || (epubMode && epubGeneration !== false);
   const generateEpubDescriptions = epubMode && generateDescriptions;
@@ -334,13 +338,13 @@ export function showImageAltText({ document: doc = document, host, context = 'we
     const aria = generatedAria.get(image);
     const describedBy = image.getAttribute('aria-describedby');
     const authoredDescriptionIds = aria?.attribute === 'aria-describedby' && aria.generated === describedBy ? aria.previous : describedBy;
-    const info = resolveDocumentImageInfo(image, doc, rect, epubMode, authoredDescriptionIds);
-    if (generateEpubDescriptions && info.kind === 'described') {
+    const info = resolveDocumentImageInfo(image, doc, rect, epubMode, authoredDescriptionIds, preserveAuthor);
+    if (!preserveAuthor && generateEpubDescriptions && info.kind === 'described') {
       const direct = directEpubDescription(info.text);
       if (!direct) return { kind: 'missing', text: 'No image description provided.', source: 'placeholder' };
       info.text = direct;
     }
-    if (epubMode && info.kind === 'missing') info.text = 'No image description provided.';
+    if (epubMode && info.kind === 'missing' && !preserveAuthor) info.text = 'No image description provided.';
     return info;
   }
 
@@ -406,7 +410,8 @@ export function showImageAltText({ document: doc = document, host, context = 'we
       do { id = `accessease-image-description-${++imageDescriptionId}`; } while (doc.getElementById(id));
       label.id = id;
     }
-    const generated = supplemental ? [previous, label.id].filter(Boolean).join(' ') : label.textContent;
+    const generated = supplemental ? [previous, label.id].filter(Boolean).join(' ') :
+      preserveAuthor && label.dataset.descriptionSource === 'generated' ? `Generated description: ${label.textContent}` : label.textContent;
     generatedAria.set(node, { attribute, previous, generated });
     node.setAttribute(attribute, generated);
     if (!supplemental) node.dataset.aeAiAlt = 'true';
@@ -608,16 +613,16 @@ export function showImageAltText({ document: doc = document, host, context = 'we
         onStatus?.(notConfiguredMsg);
       } else {
         const reason = result.data?.error || 'Could not describe image.';
-        const epubMessage = result.status === 429 ? 'Image description limit reached. Wait, then retry in accessibility settings.'
+        const epubMessage = result.status === 429 ? 'Image description limit reached. Wait, then turn Image Alternative Text off and on.'
           : result.status === 413 ? 'The server rejected this image size. Try again or ask the reader administrator.'
-            : 'Image description could not load. Retry in accessibility settings.';
+            : 'Image description could not load. Turn Image Alternative Text off and on to try again.';
         aiResults.set(node, { state: 'error', text: pending.supplemental ? baseText : epubMode ? epubMessage : `${baseText} (${reason.slice(0, 80)})` });
         if (epubMode) onStatus?.(epubMessage);
       }
       scan();
     } catch (err) {
       if (!current() || err?.name === 'AbortError') return;
-      aiResults.set(node, { state: 'error', text: epubMode && !pending.supplemental ? 'Image pixels could not be read. Retry in accessibility settings.' : baseText });
+      aiResults.set(node, { state: 'error', text: epubMode && !pending.supplemental ? 'Image pixels could not be read.' : baseText });
       scan();
     }
   }
@@ -796,10 +801,11 @@ export function showImageAltText({ document: doc = document, host, context = 'we
       }
       const rect = node.getBoundingClientRect?.();
       const info = getImageInfo(node, rect);
-      const supplemental = generateEpubDescriptions && info.kind === 'described';
+      const supplemental = generateEpubDescriptions && info.kind === 'described' &&
+        (!preserveAuthor || info.source === 'figcaption' || info.source === 'title' || isPlaceholderDescription(info.text));
       if (info.kind !== 'missing' && !supplemental) cancelAiDescription(node);
       const altAttr = node.getAttribute('alt');
-      const checkDeferred = !isDecorative(node) && node.localName?.toLowerCase() === 'img' && altAttr !== null && altAttr.trim() === '' && node.getAttribute('data-ae-missing-alt') !== 'true' && info.kind === 'decorative';
+      const checkDeferred = !preserveAuthor && !isDecorative(node) && node.localName?.toLowerCase() === 'img' && altAttr !== null && altAttr.trim() === '' && node.getAttribute('data-ae-missing-alt') !== 'true' && info.kind === 'decorative';
       if (info.kind === 'decorative' && !checkDeferred) { summary.decorative++; continue; }
       if (checkDeferred) summary.decorative++;
       else if (info.kind === 'missing') {
@@ -826,7 +832,8 @@ export function showImageAltText({ document: doc = document, host, context = 'we
       const ai = !info.checkDeferred && (info.kind === 'missing' || info.supplemental) ? aiResults.get(image) : null;
       const variant = ai?.state === 'ready' ? 'ai' : ai?.state === 'loading' ? 'loading' : info.kind === 'missing' ? 'missing' : 'described';
       const statusAttr = variant === 'ai' || variant === 'loading' ? variant : info.kind;
-      const text = info.supplemental && ai?.state !== 'ready' ? info.text : ai?.text || info.text;
+      const text = preserveAuthor && info.supplemental ? (ai?.state === 'ready' ? `${info.text}\n${ai.text}` : info.text) :
+        info.supplemental && ai?.state !== 'ready' ? info.text : ai?.text || info.text;
       let entry = labels.get(image);
       if (!entry) {
         const el = doc.createElement('span');
@@ -843,7 +850,13 @@ export function showImageAltText({ document: doc = document, host, context = 'we
       }
       if (info.checkDeferred) setStyle(entry.el, { display: 'none' });
       else if (entry.el.textContent !== text) entry.el.textContent = text;
-      if (ai?.state === 'ready') linkImageDescription(image, entry.el, info.supplemental || (epubMode && image.hasAttribute('aria-labelledby')));
+      if (preserveAuthor) {
+        entry.el.dataset.descriptionSource = ai?.state === 'ready' ? 'generated' : info.source || info.kind;
+        entry.el.lang = image.closest('[lang]')?.lang || '';
+        entry.el.dir = 'auto';
+      }
+      if (ai?.state === 'ready') linkImageDescription(image, entry.el,
+        info.supplemental || (epubMode && image.hasAttribute('aria-labelledby')) || (preserveAuthor && Boolean(image.closest('a[href]'))));
       else if (info.hasPlaceholder) linkImageDescription(image, entry.el, true);
       else restoreImageAria(image);
     }
